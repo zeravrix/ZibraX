@@ -1,171 +1,208 @@
 <div align="center">
+  <img src="assets/logo.png" alt="ZibraX logo" width="128" />
 
-<img src="assets/logo.png" alt="ZibraX Logo" width="140" />
+  # ZibraX
 
-# ZibraX
+  **A native desktop reader for manga, manhwa, manhua, webtoons and comics.**
 
-**High-Performance Native Manga, Manhwa & Comic Reader for Linux & Windows**
+  Discover stories across 1,000+ online sources, build your library, and continue reading from the exact page where you stopped.
 
-[![Official Website](https://img.shields.io/badge/Website-zeravrix.pages.dev-7C4DFF?style=for-the-badge&logo=googlechrome&logoColor=white)](https://zeravrix.pages.dev)
-[![Microsoft Store](https://img.shields.io/badge/Microsoft_Store-ZERAVRIX-0078D7?style=for-the-badge&logo=windows&logoColor=white)](https://apps.microsoft.com/search?query=ZERAVRIX)
-[![Release](https://img.shields.io/badge/Release-v2.2.2-00E676?style=for-the-badge)](https://github.com/zeravrix/ZibraX/releases)
-[![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20Windows-00B0FF?style=for-the-badge&logo=linux&logoColor=white)](#downloads--installation)
-[![Backend](https://img.shields.io/badge/Backend-Rust%20Engine-DEA584?style=for-the-badge&logo=rust&logoColor=black)](https://www.rust-lang.org/)
-[![Frontend](https://img.shields.io/badge/Frontend-Tauri%20v2%20%2B%20Svelte%205-FF3E00?style=for-the-badge&logo=svelte&logoColor=white)](https://svelte.dev/)
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg?style=for-the-badge)](LICENSE)
+  <p>
+    <a href="https://zeravrix.pages.dev/">Official Website</a> ·
+    <a href="https://zeravrix.pages.dev/download/">Download</a> ·
+    <a href="https://github.com/zeravrix/ZibraX/releases">Releases</a> ·
+    <a href="https://github.com/zeravrix/ZibraX/issues">Report an Issue</a>
+  </p>
 
+  <p>
+    <a href="https://github.com/zeravrix/ZibraX/releases">
+      <img src="https://img.shields.io/github/v/release/zeravrix/ZibraX?label=Latest%20release" alt="Latest release" />
+    </a>
+    <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-2877C7" alt="Windows and Linux" />
+    <img src="https://img.shields.io/badge/backend-Rust-dea584?logo=rust&logoColor=black" alt="Rust" />
+    <img src="https://img.shields.io/badge/frontend-Tauri%20v2%20%2B%20Svelte%205-ff3e00?logo=svelte&logoColor=white" alt="Tauri v2 and Svelte 5" />
+    <a href="LICENSE">
+      <img src="https://img.shields.io/badge/license-GPL--3.0-blue.svg" alt="GPL-3.0 license" />
+    </a>
+  </p>
 </div>
 
 ---
 
-## Overview
+## About
 
-**ZibraX** is an ultra-fast, modern native desktop reader engineered for comic, manga, manhwa, and webtoon enthusiasts. Architected with a multi-threaded **Rust core engine** and a sleek **Tauri v2 + Svelte 5** interface, ZibraX delivers instant startup (`< 100 ms`), minimal memory consumption, smooth hardware acceleration, and zero reliance on external JVM or runtime servers.
+**ZibraX** is the native Rust desktop edition of the **ZERAVRIX** reader family. It is designed for readers who want one place to discover titles, follow chapters, organize a library, and read online or offline.
 
-The application compiles down to a compact standalone native executable with embedded UI assets, running seamlessly out of the box on Linux and Windows.
-
----
+The application combines a modular **Rust** engine with **Tauri 2** and **Svelte 5**. It runs on **Windows and Linux**, bundles its frontend into the desktop application, and does not require a Java installation.
 
 ## Screenshots
 
 <div align="center">
-
-### Library & History
-<img src="docs/assets/screenshot-library.png" alt="ZibraX Library View" width="95%" />
-
-<br/><br/>
-
-### Pinned Sources & Global Discovery
-<img src="docs/assets/screenshot-explore.png" alt="ZibraX Explore View" width="48%" />
-<img src="docs/assets/screenshot-catalog.png" alt="ZibraX Catalog View" width="48%" />
-
-<br/><br/>
-
-### Reading Experience & Real-Time Adjustments
-<img src="docs/assets/screenshot-reader.png" alt="ZibraX Reader View" width="48%" />
-<img src="docs/assets/screenshot-reader-settings.png" alt="ZibraX Reader Settings" width="48%" />
-
-<br/><br/>
-
-### Feed & Application Preferences
-<img src="docs/assets/screenshot-feed.png" alt="ZibraX Feed View" width="48%" />
-<img src="docs/assets/screenshot-settings.png" alt="ZibraX Settings View" width="48%" />
-
+  <h3>Library and reading history</h3>
+  <img src="docs/assets/screenshot-library.png" alt="ZibraX library and reading history" width="96%" />
 </div>
 
+<br />
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <strong>Explore and pinned sources</strong><br /><br />
+      <img src="docs/assets/screenshot-explore.png" alt="Explore page with pinned sources" width="100%" />
+    </td>
+    <td width="50%" align="center">
+      <strong>Source catalog</strong><br /><br />
+      <img src="docs/assets/screenshot-catalog.png" alt="Searchable online source catalog" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <strong>Reading experience</strong><br /><br />
+      <img src="docs/assets/screenshot-reader.png" alt="ZibraX manga and webtoon reader" width="100%" />
+    </td>
+    <td width="50%" align="center">
+      <strong>Reader controls</strong><br /><br />
+      <img src="docs/assets/screenshot-reader-settings.png" alt="Reader modes and display settings" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <strong>Chapter updates feed</strong><br /><br />
+      <img src="docs/assets/screenshot-feed.png" alt="Latest chapter updates feed" width="100%" />
+    </td>
+    <td width="50%" align="center">
+      <strong>Appearance and preferences</strong><br /><br />
+      <img src="docs/assets/screenshot-settings.png" alt="Application themes and settings" width="100%" />
+    </td>
+  </tr>
+</table>
+
 ---
 
-## Key Features
+## Features
 
-- **Extensive Multi-Source Catalog**:
-  - Access hundreds of working manga, manhwa, and comic sources across multiple languages.
-  - Native scrapers for **MangaDex API v5**, **MangaSwat**, **Azora**, **Team-X**, **Dilar**, **Asura Scans**, **Flame Comics**, **Toonily**, personal servers (**Komga / Kavita**), and local archive directories (`.cbz`).
-  - Automatic bidirectional archive fallback (Latest ↔ Popular) to ensure maximum title availability.
-  - Built-in **NSFW Filter** (configurable in Settings) to safeguard catalog views and search results.
+### Discover from 1,000+ online sources
 
-- **In-App Cloudflare Verification (Z Browser)**:
-  - Integrated **Z Browser** webview window enabling users to pass Cloudflare Turnstile and DDoS-GUARD challenges.
-  - Automatic session cookie sync back to the native HTTP client for continuous reading without external browser workarounds.
+- Browse a large, multi-language catalog of manga, manhwa, manhua, webtoons and comics.
+- Search the catalog, filter sources by language, and pin the sources you use most.
+- Includes integrations for sources such as MangaDex, MangaSwat, Azora, Team-X, Dilar, Asura Scans, Flame Comics and Toonily.
+- Supports personal libraries through **Komga** and **Kavita**, as well as local **CBZ** archives.
 
-- **Fast, Modern UI**:
-  - Reactive Svelte 5 component hierarchy with smooth transitions, custom accent color palettes, and AMOLED dark themes.
-  - Quick library filtering by reading status ("Reading", "Completed") and persistent reading progress tracking across restarts.
-  - Compact Feed view displaying the newest chapter releases with direct read links.
+### A reader that adapts to your style
 
-- **Continuous Webtoon & Dual-Page Reader**:
-  - Continuous vertical reading with intelligent multi-chapter preloading.
-  - Dynamic viewport auto-scaling for single-page and 2-page spreads without clipping or aspect ratio distortion.
-  - Real-time display adjustments: fit modes, background themes, page gap trimming, and color inversion.
+- **Continuous mode** for long-form webtoons and vertical scrolling.
+- **Single-page** and **two-page spread** modes for page-based reading.
+- Resume from your saved page or reading position.
+- Continue directly into the next chapter on desktop without manually returning to the title page.
+- Adjust page fitting, reading direction, spacing, background and image display options.
 
-- **Offline Architecture & Storage**:
-  - SQLite WAL (Write-Ahead Logging) storage with indexed lookups for reading progress, bookmarks, and history.
-  - Built-in parallel download manager and `.cbz` archiver for complete offline access.
+### Read online or offline
+
+- Download chapters for offline reading.
+- Organize your titles and keep track of reading progress, history and favourites.
+- Store downloaded chapters as portable **`.cbz`** archives.
+- Uses SQLite-backed local storage for application data and reading progress.
+
+### Z Browser for protected sources
+
+Some websites require browser-based verification before their content can be accessed. ZibraX includes **Z Browser**, an in-app webview where you can complete supported verification challenges. Its session cookies can then be synchronized with the native reader's network client.
+
+### A customizable desktop experience
+
+- Svelte 5 interface with multiple themes, dark mode and AMOLED-friendly options.
+- Customizable accent colors and reader preferences.
+- Updates feed for chapters from your saved library.
+- Configurable content filtering, including an NSFW filter.
 
 ---
 
-## Downloads & Installation
+## The ZERAVRIX family
 
-### Linux (Standalone Native Binary)
+ZibraX is part of the wider **ZERAVRIX** project, with separate editions for desktop and Android.
 
-Download the latest Linux release package from [GitHub Releases](https://github.com/zeravrix/ZibraX/releases):
+| Edition | Platform | Technology | Project |
+| --- | --- | --- | --- |
+| **ZibraX** — native desktop edition | Windows, Linux | Rust, Tauri 2, Svelte 5 | [This repository](https://github.com/zeravrix/ZibraX) |
+| **ZERAVRIX Phone** — mobile edition | Android | Native Android | [ZERAVRIX-Phone](https://github.com/zeravrix/ZERAVRIX-Phone) |
+| **ZERAVRIX-PC** — classic desktop edition | Windows, Linux | Kotlin / JVM; Java 21 runtime | [ZERAVRIX-PC](https://github.com/zeravrix/ZERAVRIX-PC) |
+
+Visit the [official ZERAVRIX website](https://zeravrix.pages.dev/) for downloads and information about all editions.
+
+---
+
+## Download and installation
+
+Get the latest version from the **[official ZERAVRIX download page](https://zeravrix.pages.dev/download/)** or the **[ZibraX GitHub Releases](https://github.com/zeravrix/ZibraX/releases)** page.
+
+- **Windows:** Download the available installer or portable release package and follow the included instructions.
+- **Linux:** Download the Linux release package, extract it, and launch the included ZibraX executable.
+
+ZibraX is the Rust desktop edition and does not need Java. For the Android or classic JVM editions, use the corresponding downloads on the official website.
+
+---
+
+## Build from source
+
+### Requirements
+
+- [Rust stable toolchain](https://rustup.rs/)
+- [Node.js 20.19+ or 22.12+](https://nodejs.org/) and npm
+- The platform-specific dependencies required by [Tauri 2](https://v2.tauri.app/start/prerequisites/)
+
+### Build
 
 ```bash
-# Clone or download release archive
-tar -xzf zibra-linux-x86_64.tar.gz
-cd zibra-linux-x86_64
-
-# Run directly
-./zibra-desktop
-```
-
-### Windows (Setup, Standalone & Microsoft Store)
-
-- **Microsoft Store**: Install the packaged Store Edition from the [Microsoft Store](https://apps.microsoft.com/search?query=ZERAVRIX).
-- **Direct Download**: Download the Windows installer (`.exe`) or portable zip from [GitHub Releases](https://github.com/zeravrix/ZibraX/releases), extract, and launch `zibra.exe`.
-
----
-
-## Building from Source
-
-### Prerequisites
-- [Rust toolchain](https://rustup.rs/) (1.80+)
-- [Node.js](https://nodejs.org/) (v18+) & `npm`
-- Linux dependencies: `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libsoup-3.0-dev`
-
-### Build Steps
-```bash
-# 1. Clone repository
+# Clone the repository
 git clone https://github.com/zeravrix/ZibraX.git
 cd ZibraX
 
-# 2. Build frontend assets
+# Install frontend dependencies
 npm install
+
+# Build the Svelte frontend
 npm run build
 
-# 3. Compile native release binary
+# Compile the native desktop application
 cargo build --release -p zibra-desktop
-
-# 4. Binary output
-./target/release/zibra-desktop
 ```
+
+The release executable is produced in `target/release/` (`zibra-desktop` on Linux).
+
+To start the Tauri development environment after installing dependencies:
+
+```bash
+npm run tauri dev
+```
+
+> **Note:** Linux builds require the system libraries for Tauri's WebKitGTK webview. Follow the official [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your distribution before building.
 
 ---
 
-## Repository Structure
+## Repository structure
 
 ```text
 ZibraX/
-├── Cargo.toml                     # Root workspace manifest
-├── Cargo.lock                     # Deterministic dependency lockfile
-├── index.html                     # Frontend entry point
-├── package.json                   # Svelte 5 & Vite configuration
-├── vite.config.js                 # Frontend build bundler configuration
-├── dist/                          # Bundled webview assets
-├── assets/                        # Icons, logos & branding materials
-├── docs/assets/                   # High-resolution application screenshots
+├── assets/                 # Logo and branding assets
+├── docs/assets/            # README screenshots
 ├── crates/
-│   ├── zibra-core/                # SQLite WAL storage, models, settings & parallel downloader
-│   ├── zibra-sources/             # Pure Rust source catalog & multi-engine scrapers
-│   └── zibra-reader/              # GPU image strip slicer & LRU tile memory cache
-├── src/                           # Svelte 5 UI components & state stores
-│   ├── lib/
-│   │   ├── components/            # CoverCard, CoverGrid, NavRail, SearchBar, ContextMenu
-│   │   ├── stores/                # Reactive application state stores
-│   │   └── views/                 # Library, Explore, Details, Reader, Settings, About
-│   ├── app.css                    # Design system tokens & typography
-│   └── main.js                    # UI bootstrap
-├── src-tauri/                     # Tauri v2 native bridge & WebKitGTK host
-│   ├── Cargo.toml                 # Desktop package configuration
-│   ├── tauri.conf.json            # Tauri runtime configuration & window specifications
-│   └── src/
-│       ├── commands.rs            # Native IPC invocations & Cloudflare solver
-│       ├── state.rs               # Thread-safe global application state
-│       └── lib.rs                 # Tauri application builder & entry
-└── distribution/                  # Packaging specs, desktop entries & launchers
+│   ├── zibra-core/         # Application data, library, storage and downloads
+│   ├── zibra-sources/      # Source catalog, registry and source engines
+│   └── zibra-reader/       # Page loading, image processing and reader cache
+├── src/                    # Svelte frontend
+├── src-tauri/              # Tauri desktop host and native commands
+├── distribution/           # Distribution and packaging files
+├── Cargo.toml              # Rust workspace configuration
+└── package.json            # Frontend and Tauri CLI dependencies
 ```
 
 ---
 
+## Support and feedback
+
+Found a bug or have an idea for an improvement? Please open an issue in the [ZibraX issue tracker](https://github.com/zeravrix/ZibraX/issues). Include your operating system, ZibraX version, and steps to reproduce the problem when possible.
+
+For downloads and information about the other editions, visit [zeravrix.pages.dev](https://zeravrix.pages.dev/).
+
 ## License
 
-Licensed under the **GNU General Public License v3.0** — see [LICENSE](LICENSE) for details.
+ZibraX is distributed under the **GNU General Public License v3.0 (GPL-3.0)**. See the [`LICENSE`](LICENSE) file for the full license text.
