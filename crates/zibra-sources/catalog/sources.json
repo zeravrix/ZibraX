@@ -358,7 +358,7 @@
     "name": "KIRYUU",
     "title": "Kiryuu",
     "lang": "id",
-    "domain": "kiryuu02.com",
+    "domain": "kiryuu.io",
     "family": "mangareader",
     "is_broken": false,
     "is_nsfw": false,
@@ -490,7 +490,7 @@
     "lang": "id",
     "domain": "mangadop.net",
     "family": "mangareader",
-    "is_broken": false,
+    "is_broken": true,
     "is_nsfw": true,
     "list_path": "/manga"
   },
@@ -540,8 +540,8 @@
     "lang": "id",
     "domain": "futari.info",
     "family": "mangareader",
-    "is_broken": false,
-    "is_nsfw": false,
+    "is_broken": true,
+    "is_nsfw": true,
     "list_path": "/manga"
   },
   {
@@ -1140,7 +1140,7 @@
     "lang": "tr",
     "domain": "summertoon.co",
     "family": "mangareader",
-    "is_broken": false,
+    "is_broken": true,
     "is_nsfw": false,
     "list_path": "/manga"
   },
@@ -1150,7 +1150,7 @@
     "lang": "tr",
     "domain": "asemifansub.com",
     "family": "mangareader",
-    "is_broken": false,
+    "is_broken": true,
     "is_nsfw": false,
     "list_path": "/manga"
   },
@@ -1250,7 +1250,7 @@
     "lang": "tr",
     "domain": "adumanga.com",
     "family": "mangareader",
-    "is_broken": false,
+    "is_broken": true,
     "is_nsfw": false,
     "list_path": "/manga"
   },
@@ -1428,11 +1428,11 @@
     "name": "MANGAPRO",
     "title": "MangaPro",
     "lang": "ar",
-    "domain": "promanga.pro",
+    "domain": "procomic.net",
     "family": "mangareader",
     "is_broken": false,
     "is_nsfw": false,
-    "list_path": "/manga"
+    "list_path": "/ar/series"
   },
   {
     "name": "NOONSCAN",
@@ -1510,7 +1510,7 @@
     "lang": "ar",
     "domain": "mangaatrend.net",
     "family": "mangareader",
-    "is_broken": false,
+    "is_broken": true,
     "is_nsfw": false,
     "list_path": "/manga"
   },
@@ -1730,7 +1730,7 @@
     "lang": "en",
     "domain": "xcalibrscans.com",
     "family": "mangareader",
-    "is_broken": false,
+    "is_broken": true,
     "is_nsfw": false,
     "list_path": "/manga"
   },
@@ -1880,7 +1880,7 @@
     "lang": "en",
     "domain": "enryumanga.net",
     "family": "mangareader",
-    "is_broken": false,
+    "is_broken": true,
     "is_nsfw": false,
     "list_path": "/manga"
   },
@@ -2078,7 +2078,7 @@
     "name": "NIGHTSCANS",
     "title": "NightScans",
     "lang": "en",
-    "domain": "nightsup.net",
+    "domain": "qimanga.com",
     "family": "mangareader",
     "is_broken": false,
     "is_nsfw": false,
@@ -2761,7 +2761,7 @@
     "domain": "pornhwascans.fr",
     "family": "mangareader",
     "is_broken": true,
-    "is_nsfw": false,
+    "is_nsfw": true,
     "list_path": "/manga"
   },
   {
@@ -2820,7 +2820,7 @@
     "domain": "gloryscans.fr",
     "family": "mangareader",
     "is_broken": true,
-    "is_nsfw": false,
+    "is_nsfw": true,
     "list_path": "/manga"
   },
   {
@@ -3350,7 +3350,7 @@
     "domain": "yaoibar.gay",
     "family": "madara",
     "is_broken": false,
-    "is_nsfw": false,
+    "is_nsfw": true,
     "list_path": "manga/"
   },
   {
@@ -3550,7 +3550,7 @@
     "domain": "yaoitr.fun",
     "family": "madara",
     "is_broken": true,
-    "is_nsfw": false,
+    "is_nsfw": true,
     "list_path": "manga/"
   },
   {
@@ -3617,7 +3617,7 @@
     "name": "ATIKROST",
     "title": "Atikrost",
     "lang": "tr",
-    "domain": "www.mangaoku.org",
+    "domain": "mangaoku.com.tr",
     "family": "madara",
     "is_broken": false,
     "is_nsfw": false,
@@ -3847,7 +3847,7 @@
     "name": "ROCKSMANGA",
     "title": "RocksManga",
     "lang": "ar",
-    "domain": "rockscans.org",
+    "domain": "rocksmanga.com",
     "family": "madara",
     "is_broken": false,
     "is_nsfw": false,
@@ -3857,7 +3857,7 @@
     "name": "MANHATIC",
     "title": "Manhatic",
     "lang": "ar",
-    "domain": "manhatic.com",
+    "domain": "hentailek.com",
     "family": "madara",
     "is_broken": false,
     "is_nsfw": true,
@@ -3917,7 +3917,7 @@
     "name": "AZORAMOON",
     "title": "AzoraMoon",
     "lang": "ar",
-    "domain": "azoramoon.com",
+    "domain": "azorafly.com",
     "family": "madara",
     "is_broken": false,
     "is_nsfw": false,
@@ -4259,7 +4259,7 @@
     "lang": "en",
     "domain": "freemanga.me",
     "family": "madara",
-    "is_broken": false,
+    "is_broken": true,
     "is_nsfw": false,
     "list_path": "manga/"
   },
@@ -5937,8 +5937,8 @@
     "lang": "en",
     "domain": "harimanga.me",
     "family": "madara",
-    "is_broken": false,
-    "is_nsfw": false,
+    "is_broken": true,
+    "is_nsfw": true,
     "list_path": "manga/"
   },
   {
@@ -5998,7 +5998,7 @@
     "domain": "toonily.com",
     "family": "madara",
     "is_broken": false,
-    "is_nsfw": false,
+    "is_nsfw": true,
     "list_path": "webtoon/"
   },
   {
@@ -8017,7 +8017,7 @@
     "domain": "yaoimanga.es",
     "family": "madara",
     "is_broken": false,
-    "is_nsfw": false,
+    "is_nsfw": true,
     "list_path": "manga/"
   },
   {
@@ -8665,7 +8665,7 @@
     "domain": "doujindesu.tv",
     "family": "generic",
     "is_broken": false,
-    "is_nsfw": false
+    "is_nsfw": true
   },
   {
     "name": "IKIRU",
@@ -8683,7 +8683,7 @@
     "domain": "mangaworldadult.net",
     "family": "generic",
     "is_broken": false,
-    "is_nsfw": false
+    "is_nsfw": true
   },
   {
     "name": "MANGAWORLD",
@@ -8746,7 +8746,7 @@
     "domain": "v9.yaoi-chan.me",
     "family": "generic",
     "is_broken": false,
-    "is_nsfw": false
+    "is_nsfw": true
   },
   {
     "name": "WAMANGA",
@@ -8818,7 +8818,7 @@
     "domain": "v2.slashlib.me",
     "family": "generic",
     "is_broken": false,
-    "is_nsfw": false
+    "is_nsfw": true
   },
   {
     "name": "HENTAILIB",
@@ -8953,7 +8953,7 @@
     "domain": "yurigarden.com",
     "family": "generic",
     "is_broken": false,
-    "is_nsfw": false
+    "is_nsfw": true
   },
   {
     "name": "YURIGARDEN_R18",
@@ -9475,7 +9475,7 @@
     "domain": "www.yaoifanclub.com",
     "family": "zeist",
     "is_broken": false,
-    "is_nsfw": false
+    "is_nsfw": true
   },
   {
     "name": "HECKSCANS",
@@ -9655,7 +9655,7 @@
     "domain": "templetoons.com",
     "family": "heancms",
     "is_broken": true,
-    "is_nsfw": false
+    "is_nsfw": true
   },
   {
     "name": "OMEGASCANS",
@@ -10037,7 +10037,7 @@
     "domain": "toomics.com/sc",
     "family": "generic",
     "is_broken": false,
-    "is_nsfw": false
+    "is_nsfw": true
   },
   {
     "name": "TOOMICSTC",
@@ -10046,7 +10046,7 @@
     "domain": "toomics.com/tc",
     "family": "generic",
     "is_broken": false,
-    "is_nsfw": false
+    "is_nsfw": true
   },
   {
     "name": "HOTCOMICS",
@@ -10073,7 +10073,7 @@
     "domain": "toomics.com/en",
     "family": "generic",
     "is_broken": false,
-    "is_nsfw": false
+    "is_nsfw": true
   },
   {
     "name": "TOOMICSPT",
@@ -10082,7 +10082,7 @@
     "domain": "toomics.com/por",
     "family": "generic",
     "is_broken": false,
-    "is_nsfw": false
+    "is_nsfw": true
   },
   {
     "name": "TOOMICSJA",
@@ -10091,7 +10091,7 @@
     "domain": "toomics.com/ja",
     "family": "generic",
     "is_broken": false,
-    "is_nsfw": false
+    "is_nsfw": true
   },
   {
     "name": "TOOMICSESLA",
@@ -10100,7 +10100,7 @@
     "domain": "toomics.com/mx",
     "family": "generic",
     "is_broken": false,
-    "is_nsfw": false
+    "is_nsfw": true
   },
   {
     "name": "TOOMICSES",
@@ -10109,7 +10109,7 @@
     "domain": "toomics.com/es",
     "family": "generic",
     "is_broken": false,
-    "is_nsfw": false
+    "is_nsfw": true
   },
   {
     "name": "TOOMICSIT",
@@ -10118,7 +10118,7 @@
     "domain": "toomics.com/it",
     "family": "generic",
     "is_broken": false,
-    "is_nsfw": false
+    "is_nsfw": true
   },
   {
     "name": "TOOMICS",
@@ -10127,7 +10127,7 @@
     "domain": "toomics.top/de",
     "family": "generic",
     "is_broken": true,
-    "is_nsfw": false
+    "is_nsfw": true
   },
   {
     "name": "TOOMICSDE",
@@ -10136,7 +10136,7 @@
     "domain": "toomics.com/de",
     "family": "generic",
     "is_broken": false,
-    "is_nsfw": false
+    "is_nsfw": true
   },
   {
     "name": "TOOMICSFR",
@@ -10145,7 +10145,7 @@
     "domain": "toomics.com/fr",
     "family": "generic",
     "is_broken": false,
-    "is_nsfw": false
+    "is_nsfw": true
   },
   {
     "name": "HANMAN18",
@@ -11203,7 +11203,7 @@
     "domain": "multporn.net",
     "family": "generic",
     "is_broken": false,
-    "is_nsfw": false
+    "is_nsfw": true
   },
   {
     "name": "NINENINENINEHENTAI",

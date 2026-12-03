@@ -1,4 +1,7 @@
-use crate::extractor::{extract_best_image_url, extract_chapter_pages, parse_chapter_number, resolve_url};
+use crate::extractor::{
+    extract_best_image_url, extract_chapter_pages, fetch_html_resilient, parse_chapter_number,
+    resolve_url,
+};
 use crate::{MangaPageResult, Source};
 use async_trait::async_trait;
 use once_cell::sync::Lazy;
@@ -28,13 +31,7 @@ impl TeamXSource {
     }
 
     async fn fetch_html(&self, url: &str) -> anyhow::Result<String> {
-        let resp = self
-            .client
-            .get(url)
-            .header("Referer", format!("{}/", self.base_url))
-            .send()
-            .await?;
-        Ok(resp.text().await?)
+        fetch_html_resilient(&self.client, url, Some(&format!("{}/", self.base_url))).await
     }
 
     fn parse_cards(&self, html: &str, selector: &str, page_url: &str) -> Vec<Manga> {

@@ -1,9 +1,70 @@
 use once_cell::sync::Lazy;
+use parking_lot::RwLock;
 use regex::Regex;
 use scraper::{ElementRef, Html, Selector};
 use std::collections::{HashMap, HashSet};
 use url::Url;
-use zibra_core::MangaPage;
+use zibra_core::{MangaPage, DEFAULT_PLATFORM, DEFAULT_USER_AGENT};
+
+static DOMAIN_COOKIES: Lazy<RwLock<HashMap<String, String>>> =
+    Lazy::new(|| RwLock::new(HashMap::new()));
+
+pub fn set_domain_cookie(domain_or_url: &str, cookie: &str) {
+    let host = extract_cookie_host(domain_or_url);
+    if !host.is_empty() && !cookie.trim().is_empty() {
+        DOMAIN_COOKIES.write().insert(host, cookie.trim().to_string());
+    }
+}
+
+pub fn clear_domain_cookie(domain_or_url: &str) {
+    let host = extract_cookie_host(domain_or_url);
+    if !host.is_empty() {
+        DOMAIN_COOKIES.write().remove(&host);
+    }
+}
+
+fn extract_cookie_host(input: &str) -> String {
+    let raw = if let Ok(u) = Url::parse(input.trim()) {
+        u.host_str().unwrap_or(input).to_lowercase()
+    } else {
+        input.trim().trim_start_matches("https://").trim_start_matches("http://").split('/').next().unwrap_or("").to_lowercase()
+    };
+    raw.trim_start_matches("www.").trim_start_matches('.').to_string()
+}
+
+pub fn lookup_domain_cookie(url: &str) -> Option<String> {
+    let host = extract_cookie_host(url);
+    if host.is_empty() {
+        return None;
+    }
+    let map = DOMAIN_COOKIES.read();
+    if let Some(c) = map.get(&host) {
+        return Some(c.clone());
+    }
+    for (k, v) in map.iter() {
+        if host == *k || host.ends_with(&format!(".{}", k)) || k.ends_with(&format!(".{}", host)) {
+            return Some(v.clone());
+        }
+    }
+    None
+}
+
+pub fn is_cloudflare_challenge(status: u16, body: &str) -> bool {
+    let lower = body.get(..body.len().min(6000)).unwrap_or(body).to_ascii_lowercase();
+    let has_marker = lower.contains("just a moment...")
+        || lower.contains("cf-mitigated")
+        || lower.contains("challenge-platform")
+        || lower.contains("cf-browser-verification")
+        || lower.contains("_cf_chl_opt")
+        || lower.contains("__cf$cv$params")
+        || lower.contains("enable javascript and cookies to continue")
+        || lower.contains("attention required! | cloudflare")
+        || lower.contains("checking your browser before accessing");
+    if has_marker {
+        return true;
+    }
+    matches!(status, 403 | 503) && (lower.contains("cloudflare") || lower.contains("ddos-guard"))
+}
 
 static TS_READER_REGEX: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r#"(?s)ts_reader\.run\s*\(\s*(\{.*?\})\s*\)"#).unwrap()
@@ -267,16 +328,6 @@ pub fn is_junk_asset(url: &str) -> bool {
         || lower.contains("1x1")
 }
 
-#[cfg(target_os = "linux")]
-pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-#[cfg(target_os = "linux")]
-pub const DEFAULT_PLATFORM: &str = "\"Linux\"";
-
-#[cfg(not(target_os = "linux"))]
-pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-#[cfg(not(target_os = "linux"))]
-pub const DEFAULT_PLATFORM: &str = "\"Windows\"";
-
 pub async fn fetch_html_resilient(
     client: &reqwest::Client,
     url: &str,
@@ -301,31 +352,40 @@ pub async fn fetch_html_resilient(
     match req.send().await {
         Ok(resp) => {
             let status = resp.status();
-            if status.is_success() {
-                let text = resp.text().await?;
-                if text.len() > 100 {
-                    return Ok(text);
-                }
+            let code = status.as_u16();
+            let text = resp.text().await.unwrap_or_default();
+            if status.is_success() && text.len() > 100 && !is_cloudflare_challenge(code, &text) {
+                return Ok(text);
             }
-            // curl fallback is only productive against Cloudflare / rate-limit challenges (403, 429, 503);
-            // 404, 500, or DNS errors would just double the latency unnecessarily.
-            if matches!(status.as_u16(), 403 | 429 | 503) {
+            // Retry via curl (forwards saved Z Browser cookies and uses system TLS/HTTP2) on WAF/TLS challenge responses.
+            if matches!(code, 403 | 429 | 503) || is_cloudflare_challenge(code, &text) {
                 if let Ok(body) = fetch_via_curl(url, referer).await {
-                    if body.len() > 100 {
-                        return Ok(body);
-                    }
+                    return Ok(body);
                 }
+                return Err(HostUnavailable(format!(
+                    "Cloudflare verification required (HTTP {}). Use Z Browser to verify.",
+                    code
+                ))
+                .into());
             }
-            if status.as_u16() == 403 {
-                return Err(HostUnavailable("Cloudflare / Bot Challenge (HTTP 403). Use Z Browser to sync cookies.".into()).into());
-            } else if status.as_u16() == 404 {
+            if code == 404 {
                 anyhow::bail!("HTTP 404 Not Found (Endpoint does not exist on this source)");
-            } else if status.as_u16() == 503 {
-                return Err(HostUnavailable("HTTP 503 Service Unavailable (Source server down or under heavy load)".into()).into());
+            }
+            if code >= 500 {
+                return Err(HostUnavailable(format!(
+                    "HTTP {} Server Error (Source temporarily down)",
+                    status
+                ))
+                .into());
             }
             anyhow::bail!("HTTP {}", status);
         }
-        Err(e) if e.is_connect() || e.is_timeout() => Err(HostUnavailable(format!("{url}: {e}")).into()),
+        Err(e) if e.is_connect() || e.is_timeout() => {
+            if let Ok(body) = fetch_via_curl(url, referer).await {
+                return Ok(body);
+            }
+            Err(HostUnavailable(format!("{url}: {e}")).into())
+        }
         Err(e) => Err(e.into()),
     }
 }
@@ -336,11 +396,13 @@ async fn fetch_via_curl(url: &str, referer: Option<&str>) -> anyhow::Result<Stri
         anyhow::bail!("curl fallback only supports http/https URLs");
     }
     let mut cmd = tokio::process::Command::new("curl");
-    cmd.arg("-s")
+    cmd.arg("-sS")
         .arg("-L")
         .arg("--compressed")
         .arg("--max-time")
         .arg("15")
+        .arg("-w")
+        .arg("\n__ZCODE:%{http_code}")
         .arg("-A")
         .arg(DEFAULT_USER_AGENT)
         .arg("-H")
@@ -361,6 +423,12 @@ async fn fetch_via_curl(url: &str, referer: Option<&str>) -> anyhow::Result<Stri
         .arg("Sec-Fetch-Site: none")
         .arg("-H")
         .arg("Sec-Fetch-User: ?1");
+    if let Some(cookie) = lookup_domain_cookie(trimmed) {
+        let clean_cookie = cookie.replace(['\r', '\n'], "");
+        if !clean_cookie.is_empty() {
+            cmd.arg("-H").arg(format!("Cookie: {}", clean_cookie));
+        }
+    }
     if let Some(r) = referer {
         let clean_ref = r.replace(['\r', '\n'], "");
         cmd.arg("-H").arg(format!("Referer: {}", clean_ref));
@@ -368,12 +436,24 @@ async fn fetch_via_curl(url: &str, referer: Option<&str>) -> anyhow::Result<Stri
     cmd.arg("--").arg(trimmed);
     let output = cmd.output().await?;
     if output.status.success() {
-        let text = String::from_utf8_lossy(&output.stdout).to_string();
-        if text.len() > 100 {
-            return Ok(text);
+        let raw = String::from_utf8_lossy(&output.stdout);
+        let (body, code) = if let Some((b, c)) = raw.rsplit_once("\n__ZCODE:") {
+            (b, c.trim().parse::<u16>().unwrap_or(200))
+        } else {
+            (raw.as_ref(), 200)
+        };
+        if (200..300).contains(&code) && body.len() > 100 && !is_cloudflare_challenge(code, body) {
+            return Ok(body.to_string());
+        }
+        if is_cloudflare_challenge(code, body) || matches!(code, 403 | 429 | 503) {
+            return Err(HostUnavailable(format!(
+                "Cloudflare verification required (HTTP {}). Use Z Browser to verify.",
+                code
+            ))
+            .into());
         }
     }
-    anyhow::bail!("curl fallback returned empty or failed");
+    anyhow::bail!("curl fallback failed or returned non-success status");
 }
 
 #[cfg(test)]

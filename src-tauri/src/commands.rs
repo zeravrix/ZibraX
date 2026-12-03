@@ -6,7 +6,7 @@ use std::path::Path;
 use tauri::State;
 use zibra_core::{
     detect_image_ext, AppSettings, BackupManager, CatalogSortMode, Chapter, DownloadStatus,
-    DownloadedChapter, Manga, MangaPage, ReadingProgress, SourceTag,
+    DownloadedChapter, Manga, MangaPage, ReadingProgress, SourceTag, DEFAULT_USER_AGENT,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -35,12 +35,14 @@ pub struct DownloadItemDto {
     pub source_id: String,
     pub manga_title: String,
     pub chapter_title: String,
+    pub chapter_number: Option<f32>,
     pub cover_url: Option<String>,
     pub archive_path: Option<String>,
     pub status: String,
     pub progress: f32,
     pub total_pages: usize,
     pub downloaded_pages: usize,
+    pub downloaded_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -147,11 +149,13 @@ pub async fn save_settings(state: State<'_, AppState>, settings: AppSettings) ->
 }
 
 pub fn toggle_source_pin_inner(store: &zibra_core::AppSettingsStore, source_id: &str) -> Result<Vec<String>, String> {
-    let mut settings = store.load();
-    if !settings.pinned_source_ids.remove(source_id) {
-        settings.pinned_source_ids.insert(source_id.to_string());
-    }
-    store.save(&settings).map_err(|e| e.to_string())?;
+    let settings = store
+        .update(|s| {
+            if !s.pinned_source_ids.remove(source_id) {
+                s.pinned_source_ids.insert(source_id.to_string());
+            }
+        })
+        .map_err(|e| e.to_string())?;
     let mut ids: Vec<String> = settings.pinned_source_ids.into_iter().collect();
     ids.sort();
     Ok(ids)
@@ -254,12 +258,20 @@ pub async fn get_manga_details(
     source_id: String,
     manga: Manga,
 ) -> Result<Manga, String> {
+    let nsfw_enabled = state.settings_store.load().nsfw_enabled;
     let src = state
         .registry()
         .get(&source_id)
         .ok_or_else(|| format!("Source '{}' not found", source_id))?;
 
+    if !nsfw_enabled && (src.is_nsfw() || manga.is_nsfw()) {
+        return Err("NSFW content is disabled in Settings".to_string());
+    }
+
     let mut details = src.details(&manga).await.map_err(|e| e.to_string())?;
+    if !nsfw_enabled && details.is_nsfw() {
+        return Err("NSFW content is disabled in Settings".to_string());
+    }
     // Preserve original cover if details returns empty or a generic site logo/icon
     if let Some(ref orig_cov) = manga.cover_url {
         if !orig_cov.is_empty() {
@@ -284,10 +296,15 @@ pub async fn get_chapters(
     source_id: String,
     manga: Manga,
 ) -> Result<Vec<Chapter>, String> {
+    let nsfw_enabled = state.settings_store.load().nsfw_enabled;
     let src = state
         .registry()
         .get(&source_id)
         .ok_or_else(|| format!("Source '{}' not found", source_id))?;
+
+    if !nsfw_enabled && (src.is_nsfw() || manga.is_nsfw()) {
+        return Err("NSFW content is disabled in Settings".to_string());
+    }
 
     src.chapters(&manga).await.map_err(|e| e.to_string())
 }
@@ -305,40 +322,17 @@ pub async fn get_pages(
         }
     }
 
+    let nsfw_enabled = state.settings_store.load().nsfw_enabled;
     let src = state
         .registry()
         .get(&source_id)
         .ok_or_else(|| format!("Source '{}' not found", source_id))?;
 
-    src.pages(&chapter).await.map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn fetch_image_base64(
-    state: State<'_, AppState>,
-    url: String,
-    referer: Option<String>,
-) -> Result<String, String> {
-    let mut page = MangaPage::new(0, url.clone(), referer);
-    let mut allow_private = false;
-    if let Some((kind, key)) = state.self_hosted_match(&url) {
-        allow_private = true;
-        if !key.is_empty() {
-            page.headers.insert("X-API-Key".to_string(), key.clone());
-            if kind == "KAVITA" {
-                page.headers
-                    .insert("Authorization".to_string(), format!("Bearer {}", key));
-            }
-        }
+    if !nsfw_enabled && src.is_nsfw() {
+        return Err("NSFW content is disabled in Settings".to_string());
     }
-    let bytes = state
-        .reader_pipeline
-        .fetch_raw_bytes_with_policy(&page, allow_private)
-        .await
-        .map_err(|e| e.to_string())?;
-    let mime = sniff_mime(&bytes);
-    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    Ok(format!("data:{};base64,{}", mime, encoded))
+
+    src.pages(&chapter).await.map_err(|e| e.to_string())
 }
 
 pub fn sniff_mime(bytes: &[u8]) -> &'static str {
@@ -364,8 +358,8 @@ pub async fn get_downloads(state: State<'_, AppState>) -> Result<Vec<DownloadIte
     let mut seen: HashSet<String> = HashSet::new();
     let mut dtos: Vec<DownloadItemDto> = Vec::with_capacity(jobs.len() + disk.len());
 
+    // Emit active / failed in-memory jobs first; let on-disk archives serve Completed entries.
     for item in jobs {
-        seen.insert(item.chapter.id.clone());
         let (status_str, progress, total_pages, downloaded_pages, archive_path) = match &item.status {
             DownloadStatus::Queued => ("Queued".to_string(), 0.0, 0, 0, None),
             DownloadStatus::Downloading { completed_pages, total_pages } => {
@@ -376,27 +370,24 @@ pub async fn get_downloads(state: State<'_, AppState>) -> Result<Vec<DownloadIte
                 };
                 ("Downloading".to_string(), prog, *total_pages, *completed_pages, None)
             }
-            DownloadStatus::Completed { archive_path } => (
-                "Completed".to_string(),
-                1.0,
-                0,
-                0,
-                Some(archive_path.to_string_lossy().to_string()),
-            ),
+            DownloadStatus::Completed { .. } => continue,
             DownloadStatus::Failed { error } => (format!("Failed: {}", error), 0.0, 0, 0, None),
         };
+        seen.insert(item.chapter.id.clone());
         dtos.push(DownloadItemDto {
             chapter_id: item.chapter.id.clone(),
             manga_id: item.manga.id.clone(),
             source_id: item.manga.source_id.clone(),
             manga_title: item.manga.title.clone(),
             chapter_title: item.chapter.title.clone(),
+            chapter_number: item.chapter.number,
             cover_url: item.manga.cover_url.clone(),
             archive_path,
             status: status_str,
             progress,
             total_pages,
             downloaded_pages,
+            downloaded_at: 0,
         });
     }
 
@@ -410,12 +401,14 @@ pub async fn get_downloads(state: State<'_, AppState>) -> Result<Vec<DownloadIte
             source_id: dl.source_id,
             manga_title: dl.manga_title,
             chapter_title: dl.chapter_title,
+            chapter_number: dl.number,
             cover_url: dl.manga_cover_url,
             archive_path: dl.archive_path.map(|p| p.to_string_lossy().to_string()),
             status: "Completed".to_string(),
             progress: 1.0,
             total_pages: dl.page_count,
             downloaded_pages: dl.page_count,
+            downloaded_at: dl.downloaded_at,
         });
     }
 
@@ -544,12 +537,6 @@ pub async fn open_external_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
-pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-
-#[cfg(not(target_os = "linux"))]
-pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-
 pub fn extract_cookies_for_domain(target: &str) -> Option<String> {
     let parsed_host = if let Ok(u) = target.parse::<url::Url>() {
         u.host_str().unwrap_or(target).to_lowercase()
@@ -639,13 +626,21 @@ pub fn inject_cookie_into_jar(jar: &reqwest::cookie::Jar, cookie: &str, target_u
     }
 }
 
+fn cookie_domain_matches(cookie_domain: &str, base_host: &str) -> bool {
+    let cd = cookie_domain.trim().trim_start_matches('.').to_ascii_lowercase();
+    let bh = base_host.trim().trim_start_matches('.').trim_start_matches("www.").trim_start_matches("api.").to_ascii_lowercase();
+    if cd.is_empty() || bh.is_empty() {
+        return false;
+    }
+    cd == bh || bh.ends_with(&format!(".{}", cd)) || cd.ends_with(&format!(".{}", bh))
+}
+
 pub fn save_source_cookies_inner(
     state: &AppState,
     source_id: &str,
     cookie: &str,
     base_url: Option<&str>,
 ) -> Result<String, String> {
-    let mut settings = state.settings_store.load();
     let mut trimmed_cookie = cookie.trim().to_string();
 
     let target_url = base_url
@@ -671,11 +666,19 @@ pub fn save_source_cookies_inner(
         return Ok(String::new());
     }
 
-    settings.custom_source_cookies.insert(source_id.to_string(), trimmed_cookie.clone());
-    state.settings_store.save(&settings).map_err(|e| e.to_string())?;
+    state
+        .settings_store
+        .update(|s| {
+            s.custom_source_cookies
+                .insert(source_id.to_string(), trimmed_cookie.clone());
+        })
+        .map_err(|e| e.to_string())?;
 
     if let Some(parsed) = target_url {
         inject_cookie_into_jar(&state.cookie_jar, &trimmed_cookie, &parsed);
+        zibra_sources::extractor::set_domain_cookie(parsed.as_str(), &trimmed_cookie);
+    } else {
+        zibra_sources::extractor::set_domain_cookie(source_id, &trimmed_cookie);
     }
     Ok(trimmed_cookie)
 }
@@ -687,7 +690,7 @@ pub async fn open_cloudflare_solver(
     title: Option<String>,
     source_id: Option<String>,
 ) -> Result<(), String> {
-    use tauri::Manager;
+    use tauri::{Emitter, Manager};
     let parsed_url: url::Url = url.parse().map_err(|e: url::ParseError| e.to_string())?;
     if !matches!(parsed_url.scheme(), "http" | "https") {
         return Err("Cloudflare solver only accepts http/https URLs".to_string());
@@ -698,6 +701,11 @@ pub async fn open_cloudflare_solver(
     });
     let base_url_str = parsed_url.to_string();
     *app.state::<AppState>().active_cf_target.write() = Some((src_id.clone(), base_url_str.clone()));
+    let _ = app.emit("cloudflare-status", serde_json::json!({
+        "source_id": src_id,
+        "status": "opening",
+        "message": "Opening Z Browser verification window...",
+    }));
 
     if let Some(window) = app.get_webview_window("cloudflare-solver") {
         let _ = window.show();
@@ -706,64 +714,79 @@ pub async fn open_cloudflare_solver(
         return Ok(());
     }
 
-    let win_title = title.unwrap_or_else(|| "Z Browser — Cloudflare Verification".to_string());
+    let win_title = title.unwrap_or_else(|| "Z Browser — Verification".to_string());
     let app_handle = app.clone();
+    let app_handle_close = app.clone();
 
     let init_script = r#"
         (function() {
-            // Anti-bot detection shims to avoid infinite Turnstile reload loop
-            try {
-                if (!window.chrome) {
-                    window.chrome = { runtime: {} };
-                }
-                Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-            } catch (e) {}
+            function isChallengePage() {
+                const title = (document.title || '').toLowerCase();
+                const text = (document.body ? document.body.innerText : '').slice(0, 1200).toLowerCase();
+                return title.includes('just a moment')
+                    || title.includes('attention required')
+                    || !!document.querySelector('#challenge-running, #challenge-form, #cf-wrapper, .cf-browser-verification')
+                    || text.includes('checking your browser')
+                    || text.includes('enable javascript and cookies');
+            }
 
             function initZibraPill() {
                 if (document.getElementById('zibra-cf-pill')) return;
-                
                 const pill = document.createElement('div');
                 pill.id = 'zibra-cf-pill';
-                pill.style.cssText = 'position:fixed;bottom:20px;right:20px;z-index:2147483647;background:rgba(25,23,34,0.96);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);color:#f4f3f7;border:1px solid rgba(255,255,255,0.18);border-radius:9999px;display:flex;align-items:center;gap:10px;padding:8px 16px;box-shadow:0 12px 32px rgba(0,0,0,0.7);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;user-select:none;font-size:12px;';
+                pill.style.cssText = 'position:fixed;bottom:18px;right:18px;z-index:2147483647;background:rgba(15,15,20,0.94);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);color:#f4f4f6;border:1px solid rgba(255,255,255,0.16);border-radius:9999px;display:flex;align-items:center;gap:10px;padding:8px 14px;box-shadow:0 12px 32px rgba(0,0,0,0.6);font-family:system-ui,-apple-system,sans-serif;user-select:none;font-size:12px;';
 
-                const label = document.createElement('span');
-                label.innerText = 'Z Browser';
-                label.style.cssText = 'font-weight:700;color:#c4b5fd;letter-spacing:0.3px;';
+                const statusText = document.createElement('span');
+                statusText.id = 'zibra-cf-status';
+                statusText.innerText = isChallengePage() ? 'Solving Verification...' : 'Site Ready';
+                statusText.style.cssText = 'font-weight:600;color:#d4d4d8;letter-spacing:0.2px;';
 
                 const reloadBtn = document.createElement('button');
                 reloadBtn.innerText = '↻';
                 reloadBtn.title = 'Reload page';
-                reloadBtn.style.cssText = 'background:rgba(255,255,255,0.1);color:#f4f3f7;border:none;border-radius:50%;width:24px;height:24px;cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:13px;';
+                reloadBtn.style.cssText = 'background:rgba(255,255,255,0.1);color:#f4f4f6;border:none;border-radius:50%;width:24px;height:24px;cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:13px;';
                 reloadBtn.onclick = () => window.location.reload();
 
                 const syncBtn = document.createElement('button');
                 syncBtn.id = 'zibra-sync-btn';
                 syncBtn.innerText = 'Sync & Close';
-                syncBtn.style.cssText = 'background:#6366f1;color:#ffffff;border:none;border-radius:9999px;padding:5px 14px;font-size:11px;font-weight:600;cursor:pointer;transition:all 0.2s;';
+                syncBtn.style.cssText = 'background:#3b82f6;color:#ffffff;border:none;border-radius:9999px;padding:5px 14px;font-size:11px;font-weight:700;cursor:pointer;';
 
                 let synced = false;
                 function doSync(auto) {
                     if (synced) return;
                     synced = true;
-                    syncBtn.innerText = auto ? '✓ Solved!' : 'Syncing...';
+                    syncBtn.innerText = auto ? 'Verified — Syncing' : 'Syncing...';
                     syncBtn.style.background = '#10b981';
                     const c = document.cookie || '';
                     setTimeout(() => {
                         window.location.href = 'https://zibra.local/sync-cf?c=' + encodeURIComponent(c);
-                    }, 300);
+                    }, 350);
                 }
 
                 syncBtn.onclick = () => doSync(false);
-
-                pill.appendChild(label);
+                pill.appendChild(statusText);
                 pill.appendChild(reloadBtn);
                 pill.appendChild(syncBtn);
 
-                if (document.body) {
-                    document.body.appendChild(pill);
-                } else if (document.documentElement) {
-                    document.documentElement.appendChild(pill);
-                }
+                const target = document.body || document.documentElement;
+                if (target) target.appendChild(pill);
+
+                let stableTicks = 0;
+                const watcher = setInterval(() => {
+                    if (synced) { clearInterval(watcher); return; }
+                    if (isChallengePage()) {
+                        stableTicks = 0;
+                        statusText.innerText = 'Waiting for Check...';
+                    } else if (document.readyState === 'complete' && (document.body?.innerText?.trim()?.length || 0) > 40) {
+                        stableTicks += 1;
+                        statusText.innerText = 'Passed — Ready';
+                        if (stableTicks >= 2 && document.cookie.includes('cf_clearance')) {
+                            clearInterval(watcher);
+                            doSync(true);
+                        }
+                    }
+                }, 900);
             }
 
             if (document.readyState === 'loading') {
@@ -771,18 +794,17 @@ pub async fn open_cloudflare_solver(
             } else {
                 initZibraPill();
             }
-            setTimeout(initZibraPill, 1000);
-            setTimeout(initZibraPill, 2500);
+            setTimeout(initZibraPill, 800);
         })();
     "#;
 
-    let _ = tauri::WebviewWindowBuilder::new(
+    let win = tauri::WebviewWindowBuilder::new(
         &app,
         "cloudflare-solver",
         tauri::WebviewUrl::External(parsed_url),
     )
     .title(win_title)
-    .inner_size(520.0, 700.0)
+    .inner_size(540.0, 720.0)
     .center()
     .resizable(true)
     .user_agent(DEFAULT_USER_AGENT)
@@ -795,14 +817,19 @@ pub async fn open_cloudflare_solver(
 
             tauri::async_runtime::spawn(async move {
                 let state = app_h.state::<AppState>();
-                let Some((s_id, b_url)) = state.active_cf_target.read().clone() else {
+                let Some((s_id, b_url)) = state.active_cf_target.write().take() else {
                     if let Some(win) = app_h.get_webview_window("cloudflare-solver") {
                         let _ = win.close();
                     }
                     return;
                 };
 
-                // Extract HttpOnly + non-HttpOnly cookies natively from the WebviewWindow first.
+                let _ = app_h.emit("cloudflare-status", serde_json::json!({
+                    "source_id": s_id,
+                    "status": "verifying",
+                    "message": "Extracting session cookies...",
+                }));
+
                 let mut merged: HashMap<String, String> = HashMap::new();
                 for part in doc_cookie_str.split(';') {
                     if let Some((k, v)) = part.trim().split_once('=') {
@@ -812,12 +839,19 @@ pub async fn open_cloudflare_solver(
                     }
                 }
                 if let Some(win) = app_h.get_webview_window("cloudflare-solver") {
-                    if let Ok(target) = b_url.parse::<url::Url>() {
-                        if let Ok(native_cookies) = win.cookies_for_url(target) {
-                            for c in native_cookies {
-                                if !c.name().is_empty() && !c.value().is_empty() {
-                                    merged.insert(c.name().to_string(), c.value().to_string());
-                                }
+                    let base_host = b_url
+                        .parse::<url::Url>()
+                        .ok()
+                        .and_then(|u| u.host_str().map(String::from))
+                        .unwrap_or_default();
+                    if let Ok(all_cookies) = win.cookies() {
+                        for c in all_cookies {
+                            let dom = c.domain().unwrap_or("");
+                            if (dom.is_empty() || cookie_domain_matches(dom, &base_host))
+                                && !c.name().is_empty()
+                                && !c.value().is_empty()
+                            {
+                                merged.insert(c.name().to_string(), c.value().to_string());
                             }
                         }
                     }
@@ -833,7 +867,18 @@ pub async fn open_cloudflare_solver(
                 if let Some(win) = app_h.get_webview_window("cloudflare-solver") {
                     let _ = win.close();
                 }
-                use tauri::Emitter;
+                let status = if saved.is_empty() { "failed" } else { "solved" };
+                let msg = if saved.is_empty() {
+                    "No session cookie obtained. Try solving the check manually or paste cookie header."
+                } else {
+                    "Session verified. Retrying source..."
+                };
+                let _ = app_h.emit("cloudflare-status", serde_json::json!({
+                    "source_id": s_id,
+                    "status": status,
+                    "cookies": saved,
+                    "message": msg,
+                }));
                 let _ = app_h.emit("cloudflare-solved", serde_json::json!({
                     "source_id": s_id,
                     "cookies": saved,
@@ -845,6 +890,23 @@ pub async fn open_cloudflare_solver(
     })
     .build()
     .map_err(|e| e.to_string())?;
+
+    win.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            let state = app_handle_close.state::<AppState>();
+            let pending = {
+                let mut guard = state.active_cf_target.write();
+                guard.take()
+            };
+            if let Some((s_id, _)) = pending {
+                let _ = app_handle_close.emit("cloudflare-status", serde_json::json!({
+                    "source_id": s_id,
+                    "status": "cancelled",
+                    "message": "Verification window closed before syncing.",
+                }));
+            }
+        }
+    });
 
     Ok(())
 }
@@ -864,9 +926,17 @@ pub async fn clear_source_cookies(
     state: State<'_, AppState>,
     source_id: String,
 ) -> Result<(), String> {
-    let mut settings = state.settings_store.load();
-    settings.custom_source_cookies.remove(&source_id);
-    state.settings_store.save(&settings).map_err(|e| e.to_string())?;
+    state
+        .settings_store
+        .update(|s| {
+            s.custom_source_cookies.remove(&source_id);
+        })
+        .map_err(|e| e.to_string())?;
+    if let Some(src) = state.registry().get(&source_id) {
+        zibra_sources::extractor::clear_domain_cookie(src.base_url());
+    } else {
+        zibra_sources::extractor::clear_domain_cookie(&source_id);
+    }
     Ok(())
 }
 

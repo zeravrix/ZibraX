@@ -5,6 +5,7 @@
   import CoverGrid from '../components/CoverGrid.svelte';
   import EmptyState from '../components/EmptyState.svelte';
   import ContextMenu from '../components/ContextMenu.svelte';
+  import CloudflareGate from '../components/CloudflareGate.svelte';
   import { appState, notify, loadSettings, toggleSourcePin, plainSnapshot, mediaUrl } from '../stores/app.svelte.js';
   import { 
     Compass, Globe, Flame, Clock, ShieldAlert, 
@@ -34,6 +35,11 @@
   let favoritesSet = new Set();
   let unlistenCf = null;
   let scrollContainer;
+  let browseBodyEl;
+  let sentinelEl;
+  let sentinelObserver = null;
+  let browseReqToken = 0;
+  let lastNsfwSetting = null;
   let catalogDisplayLimit = 32;
   let showSourceMenu = false;
   let sourceMenuPos = { x: 0, y: 0 };
@@ -178,7 +184,8 @@
   }
 
   async function loadSources(force = false) {
-    if (cachedAllSources && !force) {
+    const nsfw = appState.settings?.nsfw_enabled ?? false;
+    if (cachedAllSources && !force && lastNsfwSetting === nsfw) {
       filterSourcesByLang();
       return;
     }
@@ -187,8 +194,9 @@
       cachedAllSources = await invoke('get_sources', {
         langFilter: 'ALL',
         query: '',
-        nsfwEnabled: appState.settings?.nsfw_enabled ?? false,
+        nsfwEnabled: nsfw,
       });
+      lastNsfwSetting = nsfw;
       filterSourcesByLang();
     } catch (e) {
       console.error('Failed to load sources:', e);
@@ -196,6 +204,10 @@
     } finally {
       loadingSources = false;
     }
+  }
+
+  $: if (appState.settings && lastNsfwSetting !== null && (appState.settings.nsfw_enabled ?? false) !== lastNsfwSetting) {
+    loadSources(true);
   }
 
   async function loadFavorites() {
@@ -220,12 +232,16 @@
 
   async function loadMangas(page = 1, append = false) {
     if (!selectedSource) return;
+    if (append && (loading || loadingMore || !hasNextPage)) return;
+    const reqToken = ++browseReqToken;
     if (append) {
       loadingMore = true;
     } else {
       loading = true;
       loadError = null;
       cloudflareNeeded = false;
+      hasNextPage = true;
+      if (browseBodyEl) browseBodyEl.scrollTop = 0;
     }
 
     try {
@@ -236,28 +252,39 @@
         query: inSourceSearch.trim() ? inSourceSearch.trim() : null,
         nsfwEnabled: appState.settings?.nsfw_enabled ?? false,
       });
+      if (reqToken !== browseReqToken) return;
 
+      const incoming = Array.isArray(res?.items) ? res.items : [];
       if (append) {
-        mangaList = [...mangaList, ...res.items];
+        const seen = new Set(mangaList.map(m => m.id));
+        const uniqueNew = incoming.filter(m => m?.id && !seen.has(m.id));
+        mangaList = uniqueNew.length > 0 ? [...mangaList, ...uniqueNew] : mangaList;
+        hasNextPage = Boolean(res?.has_next_page) && uniqueNew.length > 0;
       } else {
-        mangaList = res.items;
+        const seen = new Set();
+        mangaList = incoming.filter(m => m?.id && !seen.has(m.id) && seen.add(m.id));
+        hasNextPage = Boolean(res?.has_next_page) && mangaList.length > 0;
       }
       currentPage = page;
-      hasNextPage = res.has_next_page;
       loadError = null;
       cloudflareNeeded = false;
     } catch (e) {
+      if (reqToken !== browseReqToken) return;
       console.error('Failed to load source page:', e);
       loadError = String(e);
       if (!append) {
         mangaList = [];
         const errStr = String(e).toLowerCase();
         cloudflareNeeded = errStr.includes('403') || errStr.includes('cloudflare') || errStr.includes('challenge');
+      } else {
+        hasNextPage = false;
       }
       notify(`Error from ${selectedSource.name}: ${e}`);
     } finally {
-      loading = false;
-      loadingMore = false;
+      if (reqToken === browseReqToken) {
+        loading = false;
+        loadingMore = false;
+      }
     }
   }
 
@@ -285,26 +312,23 @@
           catalogDisplayLimit = Math.min(filteredCatalogSources.length, catalogDisplayLimit + 40);
         }
       }
-    } else if (viewMode === 'browse') {
-      if (loading || loadingMore || !hasNextPage) return;
-      if (scrollTop + clientHeight >= scrollHeight - 450) {
-        loadMangas(currentPage + 1, true);
-      }
     }
   }
 
-  async function handleSolveCloudflare() {
-    if (!selectedSource) return;
-    try {
-      await invoke('open_cloudflare_solver', {
-        url: selectedSource.base_url,
-        title: `${selectedSource.name} — Z Browser Verification`,
-        sourceId: selectedSource.id,
-      });
-      notify(`Opening Z Browser for ${selectedSource.name}...`);
-    } catch (e) {
-      notify('Solver error: ' + e);
-    }
+  $: if (viewMode === 'browse' && browseBodyEl && sentinelEl && hasNextPage && !loadingMore) {
+    if (sentinelObserver) sentinelObserver.disconnect();
+    sentinelObserver = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting && !loading && !loadingMore && hasNextPage) {
+          loadMangas(currentPage + 1, true);
+        }
+      },
+      { root: browseBodyEl, rootMargin: '400px 0px' }
+    );
+    sentinelObserver.observe(sentinelEl);
+  } else if (sentinelObserver) {
+    sentinelObserver.disconnect();
+    sentinelObserver = null;
   }
 
   async function handleToggleFavorite(manga) {
@@ -341,7 +365,7 @@
 
     try {
       unlistenCf = await listen('cloudflare-solved', (event) => {
-        if (event.payload?.source_id === selectedSource?.id) {
+        if (!loading && event.payload?.source_id === selectedSource?.id) {
           notify(`Cloudflare verification passed for ${selectedSource.name}! Loading manhwa...`);
           cloudflareNeeded = false;
           loadMangas(1, false);
@@ -354,10 +378,11 @@
 
   onDestroy(() => {
     if (unlistenCf) unlistenCf();
+    if (sentinelObserver) sentinelObserver.disconnect();
   });
 </script>
 
-<div class="explore-container" on:scroll={handleScroll} bind:this={scrollContainer}>
+<div class="explore-container" class:browse-shell={viewMode === 'browse'} on:scroll={handleScroll} bind:this={scrollContainer}>
   <!-- VIEW 1: PINNED SOURCES (EXPLORE) -->
   {#if viewMode === 'pinned'}
     <header class="explore-hero-header">
@@ -636,7 +661,7 @@
       </div>
     </header>
 
-    <div class="browse-body">
+    <div class="browse-body" bind:this={browseBodyEl}>
       {#if loading}
         <div class="loading-state">
           <div class="spinner"></div>
@@ -645,26 +670,17 @@
 
       <!-- CENTERED CLOUDFLARE BANNER ONLY IF NEEDED -->
       {:else if cloudflareNeeded || (loadError && mangaList.length === 0)}
-        <div class="cloudflare-center-card">
-          <div class="cf-shield-glow">
-            <ShieldAlert size={52} class="cf-icon" />
-          </div>
-          <h2 class="cf-title">Cloudflare Verification Required</h2>
-          <p class="cf-desc">
-            Access to <strong>{selectedSource?.name}</strong> is currently protected by Cloudflare Turnstile or anti-bot challenge.
-          </p>
-          <div class="cf-action-group">
-            <button class="cf-primary-btn" on:click={handleSolveCloudflare}>
-              <ShieldAlert size={18} />
-              <span>Pass Cloudflare (Z Browser)</span>
-            </button>
-            <button class="cf-retry-btn" on:click={() => loadMangas(1, false)}>
-              <RefreshCw size={16} />
-              <span>Retry</span>
-            </button>
-          </div>
-          <span class="cf-note">Opens Z Browser window. Cookies sync automatically when solved.</span>
-        </div>
+        <CloudflareGate
+          sourceId={selectedSource?.id || ''}
+          sourceName={selectedSource?.name || 'Source'}
+          targetUrl={selectedSource?.base_url || ''}
+          errorMessage={loadError || ''}
+          onSolved={() => {
+            cloudflareNeeded = false;
+            loadMangas(1, false);
+          }}
+          onRetry={() => loadMangas(1, false)}
+        />
 
       {:else if mangaList.length === 0}
         <EmptyState
@@ -681,6 +697,10 @@
           onToggleFavorite={handleToggleFavorite}
           emptyMessage="No titles available."
         />
+
+        {#if mangaList.length > 0 && hasNextPage && !loadingMore}
+          <div class="scroll-sentinel" bind:this={sentinelEl} aria-hidden="true"></div>
+        {/if}
 
         {#if loadingMore}
           <div class="loading-more-bar">
@@ -719,6 +739,26 @@
     overflow-y: auto;
     padding: var(--z-space-6) var(--z-space-8);
     background: var(--z-bg);
+  }
+
+  .explore-container.browse-shell {
+    height: 100vh;
+    overflow: hidden;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .browse-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--z-space-5) var(--z-space-8) var(--z-space-8);
+  }
+
+  .scroll-sentinel {
+    width: 100%;
+    height: 4px;
   }
 
   .explore-hero-header {
@@ -1141,10 +1181,12 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--z-space-4);
-    margin-bottom: var(--z-space-6);
     flex-wrap: wrap;
-    padding-bottom: var(--z-space-4);
+    flex-shrink: 0;
+    padding: var(--z-space-4) var(--z-space-8);
+    background: var(--z-bg);
     border-bottom: 1px solid var(--z-border);
+    z-index: 10;
   }
 
   .browse-left {
@@ -1261,102 +1303,6 @@
 
   .in-source-search:focus {
     border-color: #3b82f6;
-  }
-
-  /* Centered Cloudflare Box */
-  .cloudflare-center-card {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    max-width: 520px;
-    margin: 60px auto;
-    padding: 40px 32px;
-    background: rgba(18, 18, 26, 0.85);
-    backdrop-filter: blur(16px);
-    border: 1px solid rgba(139, 92, 246, 0.35);
-    border-radius: 20px;
-    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.7), 0 0 30px rgba(139, 92, 246, 0.15);
-    text-align: center;
-  }
-
-  .cf-shield-glow {
-    position: relative;
-    margin-bottom: var(--z-space-4);
-  }
-
-  :global(.cf-icon) {
-    color: #a78bfa;
-    filter: drop-shadow(0 0 16px rgba(139, 92, 246, 0.6));
-  }
-
-  .cf-title {
-    font-size: var(--z-text-xl);
-    font-weight: 800;
-    color: var(--z-text);
-    margin-bottom: var(--z-space-2);
-  }
-
-  .cf-desc {
-    font-size: var(--z-text-sm);
-    color: var(--z-text-muted);
-    line-height: 1.6;
-    margin-bottom: var(--z-space-6);
-  }
-
-  .cf-action-group {
-    display: flex;
-    align-items: center;
-    gap: var(--z-space-3);
-    margin-bottom: var(--z-space-4);
-  }
-
-  .cf-primary-btn {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 12px 24px;
-    background: #7c3aed;
-    color: #ffffff;
-    font-size: var(--z-text-sm);
-    font-weight: 700;
-    border-radius: var(--z-radius-full);
-    border: none;
-    cursor: pointer;
-    box-shadow: 0 4px 20px rgba(124, 58, 237, 0.4);
-    transition: all 0.2s;
-  }
-
-  .cf-primary-btn:hover {
-    background: #6d28d9;
-    transform: translateY(-2px);
-    box-shadow: 0 8px 26px rgba(124, 58, 237, 0.5);
-  }
-
-  .cf-retry-btn {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 12px 18px;
-    background: var(--z-surface-raised);
-    border: 1px solid var(--z-border);
-    color: var(--z-text);
-    font-size: var(--z-text-sm);
-    font-weight: 600;
-    border-radius: var(--z-radius-full);
-    cursor: pointer;
-    transition: all 0.2s;
-  }
-
-  .cf-retry-btn:hover {
-    background: var(--z-border-hover);
-  }
-
-  .cf-note {
-    font-size: 11px;
-    color: var(--z-text-muted);
-    max-width: 380px;
-    line-height: 1.4;
   }
 
   .loading-more-bar {

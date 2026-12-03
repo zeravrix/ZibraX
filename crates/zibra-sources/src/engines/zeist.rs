@@ -1,9 +1,26 @@
-use crate::extractor::{extract_chapter_pages, parse_chapter_number};
+use crate::extractor::{
+    extract_chapter_pages, fetch_html_resilient, is_host_unavailable, parse_chapter_number,
+    resolve_url,
+};
 use crate::{MangaPageResult, Source};
 use async_trait::async_trait;
+use once_cell::sync::Lazy;
+use regex::Regex;
+use scraper::{Html, Selector};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use zibra_core::{Chapter, Manga, MangaPage, SourceTag};
+
+static CL_LOAD_REGEX: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r#"(?i)cl\.load\s*\(\s*[^)]*?['"]([^'"]+)['"]"#).unwrap());
+static LABEL_SEL: Lazy<Selector> =
+    Lazy::new(|| Selector::parse(".post-labels a, a[rel='tag'], .tags a, a[href*='/search/label/']").unwrap());
+static CH_HTML_SEL: Lazy<Selector> = Lazy::new(|| {
+    Selector::parse(
+        ".cl a[href], #cl a[href], #chapterlist a[href], .chapter-list a[href], ul.chapters a[href], .episodelist a[href], #Daftar_Chapter a[href], a[href*='chapter'], a[href*='ch-'], a[href*='episode']",
+    )
+    .unwrap()
+});
 
 pub struct ZeistEngine {
     id: String,
@@ -37,21 +54,24 @@ impl ZeistEngine {
     }
 
     async fn fetch_feed(&self, url: &str) -> anyhow::Result<Value> {
-        let resp = self
-            .client
-            .get(url)
-            .header("Accept", "application/json, text/javascript, */*; q=0.01")
-            .header("Accept-Language", "en-US,en;q=0.9,ar;q=0.8")
-            .header("Referer", format!("{}/", self.base_url))
-            .header("sec-ch-ua", "\"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"")
-            .header("sec-ch-ua-mobile", "?0")
-            .header("sec-ch-ua-platform", "\"Windows\"")
-            .send()
-            .await?;
-        if !resp.status().is_success() {
-            anyhow::bail!("{} returned HTTP {} at {}", self.name, resp.status(), url);
+        let text = fetch_html_resilient(&self.client, url, Some(&format!("{}/", self.base_url))).await?;
+        Ok(serde_json::from_str::<Value>(&text)?)
+    }
+
+    fn has_more_results(root: &Value, start: u32, returned: usize) -> bool {
+        if returned == 0 {
+            return false;
         }
-        Ok(resp.json::<Value>().await?)
+        if let Some(total) = root
+            .get("feed")
+            .and_then(|f| f.get("openSearch$totalResults"))
+            .and_then(|t| t.get("$t"))
+            .and_then(|v| v.as_str())
+            .and_then(|s| s.parse::<u64>().ok())
+        {
+            return (start.saturating_sub(1) as u64 + returned as u64) < total;
+        }
+        returned >= 20
     }
 
     fn parse_entries(&self, root: &Value) -> Vec<Manga> {
@@ -95,6 +115,40 @@ impl ZeistEngine {
         }
         items
     }
+
+    fn push_chapters_from_feed(&self, root: &Value, manga_id: &str, seen: &mut HashSet<String>, out: &mut Vec<Chapter>) {
+        let Some(entries) = root
+            .get("feed")
+            .and_then(|f| f.get("entry"))
+            .and_then(|e| e.as_array())
+        else {
+            return;
+        };
+        for entry in entries {
+            let title = entry
+                .get("title")
+                .and_then(|t| t.get("$t"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("Chapter")
+                .trim()
+                .to_string();
+            let mut href = None;
+            if let Some(links) = entry.get("link").and_then(|l| l.as_array()) {
+                for l in links {
+                    if l.get("rel").and_then(|r| r.as_str()) == Some("alternate") {
+                        href = l.get("href").and_then(|h| h.as_str()).map(String::from);
+                        break;
+                    }
+                }
+            }
+            if let Some(ch_url) = href {
+                if ch_url.trim_end_matches('/') != manga_id.trim_end_matches('/') && seen.insert(ch_url.clone()) {
+                    let num = parse_chapter_number(&title);
+                    out.push(Chapter::new(ch_url, manga_id.to_string(), title, num, &self.id));
+                }
+            }
+        }
+    }
 }
 
 #[async_trait]
@@ -112,24 +166,37 @@ impl Source for ZeistEngine {
 
     async fn latest(&self, page: u32) -> anyhow::Result<MangaPageResult> {
         let start = ((page.max(1) - 1) * 20) + 1;
-        let url = format!(
-            "{}/feeds/posts/default/-/Series?alt=json&start-index={}&max-results=20",
-            self.base_url, start
-        );
-        let root = match self.fetch_feed(&url).await {
-            Ok(v) => v,
-            Err(_) => {
-                let fallback = format!(
-                    "{}/feeds/posts/default?alt=json&start-index={}&max-results=20",
-                    self.base_url, start
-                );
-                self.fetch_feed(&fallback).await?
+        let feed_urls = [
+            format!("{}/feeds/posts/default/-/Series?alt=json&start-index={}&max-results=20", self.base_url, start),
+            format!("{}/feeds/posts/default/-/Project?alt=json&start-index={}&max-results=20", self.base_url, start),
+            format!("{}/feeds/posts/default/-/Manga?alt=json&start-index={}&max-results=20", self.base_url, start),
+            format!("{}/feeds/posts/default/-/Komik?alt=json&start-index={}&max-results=20", self.base_url, start),
+            format!("{}/feeds/posts/default?alt=json&start-index={}&max-results=20", self.base_url, start),
+        ];
+
+        let mut last_err = None;
+        for url in feed_urls {
+            match self.fetch_feed(&url).await {
+                Ok(root) => {
+                    let items = self.parse_entries(&root);
+                    if !items.is_empty() {
+                        let has_next_page = Self::has_more_results(&root, start, items.len());
+                        return Ok(MangaPageResult { has_next_page, items });
+                    }
+                }
+                Err(e) if is_host_unavailable(&e) => return Err(e),
+                Err(e) => last_err = Some(e),
             }
-        };
-        let items = self.parse_entries(&root);
+        }
+
+        if page <= 1 {
+            if let Some(e) = last_err {
+                return Err(e);
+            }
+        }
         Ok(MangaPageResult {
-            has_next_page: !items.is_empty(),
-            items,
+            has_next_page: false,
+            items: Vec::new(),
         })
     }
 
@@ -143,8 +210,9 @@ impl Source for ZeistEngine {
         );
         let root = self.fetch_feed(&url).await?;
         let items = self.parse_entries(&root);
+        let has_next_page = Self::has_more_results(&root, start, items.len());
         Ok(MangaPageResult {
-            has_next_page: !items.is_empty(),
+            has_next_page,
             items,
         })
     }
@@ -154,61 +222,81 @@ impl Source for ZeistEngine {
     }
 
     async fn chapters(&self, manga: &Manga) -> anyhow::Result<Vec<Chapter>> {
-        let url = format!(
-            "{}/feeds/posts/default/-/{}?alt=json&max-results=500",
-            self.base_url,
-            urlencoding::encode(&manga.title)
-        );
         let mut list = Vec::new();
-        if let Ok(root) = self.fetch_feed(&url).await {
-            if let Some(entries) = root
-                .get("feed")
-                .and_then(|f| f.get("entry"))
-                .and_then(|e| e.as_array())
-            {
-                for entry in entries {
-                    let title = entry
-                        .get("title")
-                        .and_then(|t| t.get("$t"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Chapter")
-                        .trim()
-                        .to_string();
-                    let mut href = None;
-                    if let Some(links) = entry.get("link").and_then(|l| l.as_array()) {
-                        for l in links {
-                            if l.get("rel").and_then(|r| r.as_str()) == Some("alternate") {
-                                href = l.get("href").and_then(|h| h.as_str()).map(String::from);
-                                break;
-                            }
-                        }
+        let mut seen = HashSet::new();
+        let mut candidate_labels: Vec<String> = Vec::new();
+
+        if let Ok(html) = fetch_html_resilient(&self.client, &manga.id, Some(&format!("{}/", self.base_url))).await {
+            for cap in CL_LOAD_REGEX.captures_iter(&html) {
+                if let Some(m) = cap.get(1) {
+                    let lbl = m.as_str().trim().to_string();
+                    if !lbl.is_empty() && !candidate_labels.contains(&lbl) {
+                        candidate_labels.push(lbl);
                     }
-                    if let Some(ch_url) = href {
-                        if ch_url != manga.id {
-                            let num = parse_chapter_number(&title);
-                            list.push(Chapter::new(ch_url, manga.id.clone(), title, num, &self.id));
-                        }
+                }
+            }
+            let doc = Html::parse_document(&html);
+            for a in doc.select(&CH_HTML_SEL) {
+                let Some(href) = a.value().attr("href") else { continue };
+                let Some(full_url) = resolve_url(&manga.id, href) else { continue };
+                let lower = full_url.to_ascii_lowercase();
+                if full_url.trim_end_matches('/') == manga.id.trim_end_matches('/')
+                    || lower.contains("/search/label/")
+                    || lower.contains("#")
+                    || !seen.insert(full_url.clone())
+                {
+                    continue;
+                }
+                let title = a.text().collect::<String>().trim().to_string();
+                let label = if title.is_empty() { "Chapter".to_string() } else { title };
+                let num = parse_chapter_number(&label);
+                list.push(Chapter::new(full_url, manga.id.clone(), label, num, &self.id));
+            }
+            for tag_el in doc.select(&LABEL_SEL) {
+                let lbl = tag_el.text().collect::<String>().trim().to_string();
+                if !lbl.is_empty()
+                    && !lbl.eq_ignore_ascii_case("series")
+                    && !lbl.eq_ignore_ascii_case("ongoing")
+                    && !lbl.eq_ignore_ascii_case("completed")
+                    && !lbl.eq_ignore_ascii_case("manhwa")
+                    && !lbl.eq_ignore_ascii_case("manga")
+                    && !candidate_labels.contains(&lbl)
+                {
+                    candidate_labels.push(lbl);
+                }
+            }
+        }
+
+        if list.is_empty() {
+            if !candidate_labels.contains(&manga.title) {
+                candidate_labels.push(manga.title.clone());
+            }
+            for lbl in candidate_labels {
+                let feed_url = format!(
+                    "{}/feeds/posts/default/-/{}?alt=json&max-results=500",
+                    self.base_url,
+                    urlencoding::encode(&lbl)
+                );
+                if let Ok(root) = self.fetch_feed(&feed_url).await {
+                    self.push_chapters_from_feed(&root, &manga.id, &mut seen, &mut list);
+                    if !list.is_empty() {
+                        break;
                     }
                 }
             }
         }
+
         Ok(list)
     }
 
     async fn pages(&self, chapter: &Chapter) -> anyhow::Result<Vec<MangaPage>> {
-        let resp = self
-            .client
-            .get(&chapter.id)
-            .header("Referer", format!("{}/", self.base_url))
-            .send()
-            .await?;
-        let html = resp.text().await?;
+        let html = fetch_html_resilient(&self.client, &chapter.id, Some(&format!("{}/", self.base_url))).await?;
         let mut headers = HashMap::new();
         headers.insert("Referer".to_string(), chapter.id.clone());
         Ok(extract_chapter_pages(
             &html,
             &chapter.id,
-            ".post-body img, #reader img, .separator img, article img",
+            ".post-body img, #reader img, .separator img, article img, #readerarea img",
             &headers,
         ))
     }

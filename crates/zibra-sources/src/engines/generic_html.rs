@@ -13,14 +13,14 @@ use zibra_core::{Chapter, Manga, MangaPage, SourceTag};
 static A_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("a[href]").unwrap());
 static IMG_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("img").unwrap());
 static TITLE_SEL: Lazy<Selector> =
-    Lazy::new(|| Selector::parse(".post-title, .entry-title, .item-title, .tt, h1, h2, h3, h4").unwrap());
-static LIST_CARD_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".page-item-detail, .manga-item, .item-summary, .row.c-tabs-item__content, .bs .bsx, .listupd .bsx, .utao .uta, article, .manga-card, .box, .content-genres-item, .story_item, .truyen-list .list-truyen-item-wrap, .comics-grid .comic-card").unwrap());
-static LIST_LINK_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("a[href*='/manga/'], a[href*='/series/'], a[href*='/comic/'], a[href*='/comics/'], a[href*='/webtoon/'], a[href*='/manhwa/']").unwrap());
+    Lazy::new(|| Selector::parse(".post-title, .entry-title, .item-title, .tt, h1, h2, h3, h4, .title a").unwrap());
+static LIST_CARD_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".page-item-detail, .manga-item, .item-summary, .row.c-tabs-item__content, .bs .bsx, .listupd .bsx, .utao .uta, article, .manga-card, .box, .content-genres-item, .list-truyen-item-wrap, .story_item, .truyen-list .list-truyen-item-wrap, .comics-grid .comic-card, .items .item, .list .group, .list .element, .media, .thumb-item-flow").unwrap());
+static LIST_LINK_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("a[href*='/manga/'], a[href*='/series/'], a[href*='/serie/'], a[href*='/comic/'], a[href*='/comics/'], a[href*='/webtoon/'], a[href*='/manhwa/'], a[href*='/komik/'], a[href*='/read/'], a[href*='/story/'], a[href*='/truyen/'], .list .group .title a, .list .element .title a").unwrap());
 static DETAIL_TITLE_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("h1, .entry-title, .post-title, .story-info-right h1").unwrap());
 static DETAIL_DESC_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".description-summary, .summary__content, .entry-content[itemprop=description], .description, #noidungm, .panel-story-info-description, .post-content").unwrap());
 static DETAIL_IMG_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".summary_image img, .thumb img, .info-image img, .manga-thumb img, .cover img, .poster img").unwrap());
 static DETAIL_GENRE_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".genres-content a, .mgen a, a[href*='genre'], .genre a").unwrap());
-static CH_LINK_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".chapter-item a, .wp-manga-chapter a, .listing-chapters_wrap a, #chapterlist li a, .eplister ul li a, .row-content-chapter a, .chapter-list a, a.chapter-name, a[href*='/chapter'], a[href*='/episode'], a[href*='/chapitre'], a[href*='/ch-']").unwrap());
+static CH_LINK_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".chapter-item a, .wp-manga-chapter a, .listing-chapters_wrap a, #chapterlist li a, .eplister ul li a, .row-content-chapter a, .chapter-list a, #nt_listchapter a, .list-chapter a, ul.chapters a, .list-chapters a, .list .element .title a, a.chapter-name, a[href*='/chapter'], a[href*='/episode'], a[href*='/chapitre'], a[href*='/ch-'], a[href*='/read/']").unwrap());
 
 pub struct GenericHtmlEngine {
     id: String,
@@ -30,6 +30,7 @@ pub struct GenericHtmlEngine {
     rank: u32,
     tags: Vec<SourceTag>,
     client: reqwest::Client,
+    list_path: Option<String>,
 }
 
 impl GenericHtmlEngine {
@@ -50,7 +51,13 @@ impl GenericHtmlEngine {
             rank,
             tags,
             client,
+            list_path: None,
         }
+    }
+
+    pub fn with_list_path(mut self, path: impl Into<String>) -> Self {
+        self.list_path = Some(path.into().trim_matches('/').to_string());
+        self
     }
 
     async fn fetch_html(&self, url: &str) -> anyhow::Result<String> {
@@ -153,49 +160,78 @@ impl GenericHtmlEngine {
 
     async fn fetch_list_page(&self, page: u32, query: Option<&str>, latest: bool) -> anyhow::Result<MangaPageResult> {
         let p = page.max(1);
-        let candidates = if let Some(q) = query.filter(|s| !s.trim().is_empty()) {
+        let mut candidates = Vec::new();
+        if let Some(q) = query.filter(|s| !s.trim().is_empty()) {
             let enc = urlencoding::encode(q.trim());
-            vec![
+            candidates.extend([
                 format!("{}/?s={}&post_type=wp-manga&page={}", self.base_url, enc, p),
                 format!("{}/?s={}&page={}", self.base_url, enc, p),
                 format!("{}/search?q={}&page={}", self.base_url, enc, p),
                 format!("{}/search?keyword={}&page={}", self.base_url, enc, p),
-                format!("{}/search/story/{}", self.base_url, enc),
-            ]
-        } else if latest {
-            vec![
-                if p <= 1 {
-                    format!("{}/manga/?order=update", self.base_url)
-                } else {
-                    format!("{}/manga/?page={}&order=update", self.base_url, p)
-                },
-                format!("{}/manga/page/{}/?m_orderby=latest", self.base_url, p),
-                format!("{}/comics/", self.base_url),
-                format!("{}/manga/", self.base_url),
-                if p <= 1 {
-                    self.base_url.clone()
-                } else {
-                    format!("{}/page/{}/", self.base_url, p)
-                },
-            ]
+                format!("{}/tim-truyen?keyword={}&page={}", self.base_url, enc, p),
+            ]);
+            if p <= 1 {
+                candidates.push(format!("{}/search/story/{}", self.base_url, enc));
+            }
         } else {
-            vec![
+            if let Some(ref lp) = self.list_path {
                 if p <= 1 {
-                    format!("{}/manga/?order=popular", self.base_url)
+                    candidates.push(format!("{}/{}/", self.base_url, lp));
+                    candidates.push(format!("{}/{}", self.base_url, lp));
                 } else {
-                    format!("{}/manga/?page={}&order=popular", self.base_url, p)
-                },
-                format!("{}/manga/page/{}/?m_orderby=views", self.base_url, p),
-                format!("{}/comics/", self.base_url),
-                format!("{}/manga/", self.base_url),
-                format!("{}/series/", self.base_url),
+                    candidates.push(format!("{}/{}/page/{}/", self.base_url, lp, p));
+                    candidates.push(format!("{}/{}/{}?page={}", self.base_url, lp, "", p).replace("/?", "?"));
+                    candidates.push(format!("{}/{}?page={}", self.base_url, lp, p));
+                }
+            }
+            if latest {
                 if p <= 1 {
-                    self.base_url.clone()
+                    candidates.extend([
+                        format!("{}/manga/?order=update", self.base_url),
+                        format!("{}/latest-manga", self.base_url),
+                        format!("{}/latest/", self.base_url),
+                        format!("{}/directory/", self.base_url),
+                        format!("{}/comics/", self.base_url),
+                        format!("{}/manga/", self.base_url),
+                        format!("{}/manga-list", self.base_url),
+                        self.base_url.clone(),
+                    ]);
                 } else {
-                    format!("{}/page/{}/", self.base_url, p)
-                },
-            ]
-        };
+                    candidates.extend([
+                        format!("{}/manga/?page={}&order=update", self.base_url, p),
+                        format!("{}/manga/page/{}/?m_orderby=latest", self.base_url, p),
+                        format!("{}/latest-manga?page={}", self.base_url, p),
+                        format!("{}/latest/{}/", self.base_url, p),
+                        format!("{}/directory/{}/", self.base_url, p),
+                        format!("{}/manga-list?page={}", self.base_url, p),
+                        format!("{}/comics/page/{}/", self.base_url, p),
+                        format!("{}/page/{}/", self.base_url, p),
+                    ]);
+                }
+            } else if p <= 1 {
+                candidates.extend([
+                    format!("{}/manga/?order=popular", self.base_url),
+                    format!("{}/popular-manga", self.base_url),
+                    format!("{}/directory/", self.base_url),
+                    format!("{}/comics/", self.base_url),
+                    format!("{}/manga/", self.base_url),
+                    format!("{}/series/", self.base_url),
+                    format!("{}/manga-list", self.base_url),
+                    self.base_url.clone(),
+                ]);
+            } else {
+                candidates.extend([
+                    format!("{}/manga/?page={}&order=popular", self.base_url, p),
+                    format!("{}/manga/page/{}/?m_orderby=views", self.base_url, p),
+                    format!("{}/popular-manga?page={}", self.base_url, p),
+                    format!("{}/directory/{}/", self.base_url, p),
+                    format!("{}/manga-list?page={}", self.base_url, p),
+                    format!("{}/comics/page/{}/", self.base_url, p),
+                    format!("{}/series/?page={}", self.base_url, p),
+                    format!("{}/page/{}/", self.base_url, p),
+                ]);
+            }
+        }
 
         let card_sel = &*LIST_CARD_SEL;
         let link_sel = &*LIST_LINK_SEL;
@@ -242,6 +278,9 @@ impl GenericHtmlEngine {
         if items.is_empty() {
             if let Some(e) = last_err {
                 return Err(e);
+            }
+            if p <= 1 {
+                anyhow::bail!("0 titles matched selectors on {} (Site layout or endpoint changed)", self.name);
             }
         }
 

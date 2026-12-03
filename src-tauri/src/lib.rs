@@ -110,7 +110,7 @@ pub fn run() {
                 let result = if is_cover && self_hosted.is_none() {
                     state
                         .cover_cache
-                        .fetch_cover_bytes_with_policy(&target_url, false)
+                        .fetch_cover_bytes_with_policy(&target_url, payload.r.as_deref(), false)
                         .await
                 } else {
                     let mut page = MangaPage::new(0, target_url, payload.r);
@@ -184,7 +184,6 @@ pub fn run() {
             commands::get_manga_details,
             commands::get_chapters,
             commands::get_pages,
-            commands::fetch_image_base64,
             commands::get_downloads,
             commands::get_downloaded_chapters,
             commands::queue_download,

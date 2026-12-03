@@ -3,11 +3,12 @@
   import { invoke } from '@tauri-apps/api/core';
   import { appState, updateSettings, loadSettings, notify, navigate } from '../stores/app.svelte.js';
   import { 
-    Palette, BookOpen, Zap, ShieldCheck, Check, Trash2, Settings as SettingsIcon, Info, Server, Download, Upload
+    Palette, BookOpen, Zap, ShieldCheck, Check, Trash2, Settings as SettingsIcon, Info, Server, Download, Upload, Globe
   } from 'lucide-svelte';
 
   let currentSettings = $state(null);
   let backupInputEl = $state(null);
+  let customDomainsText = $state('');
 
   const palettes = [
     { id: 'Totoro', name: 'ZibraX Blue', color: '#4285f4' },
@@ -86,6 +87,7 @@
     if (appState.settings) {
       currentSettings = JSON.parse(JSON.stringify(appState.settings));
       syncPaletteIndex();
+      syncCustomDomainsText(currentSettings);
     }
   });
 
@@ -141,6 +143,9 @@
   }
 
   async function save() {
+    if (appState.settings?.pinned_source_ids) {
+      currentSettings.pinned_source_ids = [...appState.settings.pinned_source_ids];
+    }
     await updateSettings(currentSettings);
   }
 
@@ -182,12 +187,47 @@
       appState.settings = fresh;
       currentSettings = JSON.parse(JSON.stringify(fresh));
       syncPaletteIndex();
+      syncCustomDomainsText(currentSettings);
       notify(`Restored ${restored} backup files. Restart app if library changes don't appear immediately.`);
     } catch (err) {
       notify('Backup restore failed: ' + err);
     } finally {
       e.target.value = '';
     }
+  }
+
+  function syncCustomDomainsText(settings) {
+    const map = settings?.custom_source_domains || {};
+    customDomainsText = Object.entries(map)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => `${k}=${v}`)
+      .join('\n');
+  }
+
+  async function saveCustomDomains() {
+    if (!currentSettings) return;
+    const nextMap = {};
+    for (const rawLine of customDomainsText.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      const eq = line.indexOf('=');
+      if (eq <= 0) {
+        notify(`Invalid format "${line}" — expected SOURCE_ID=domain`);
+        return;
+      }
+      const id = line.slice(0, eq).trim();
+      const domain = line.slice(eq + 1).trim();
+      if (!id || !domain) {
+        notify(`Invalid entry "${line}" — source ID and domain cannot be empty`);
+        return;
+      }
+      nextMap[id] = domain;
+    }
+    currentSettings.custom_source_domains = nextMap;
+    syncCustomDomainsText(currentSettings);
+    await save();
+    const count = Object.keys(nextMap).length;
+    notify(count > 0 ? `Saved ${count} custom source domain(s)` : 'Cleared custom source domains');
   }
 
   function handleTrackClick(e, field, min, max, step) {
@@ -267,7 +307,7 @@
           <span class="field-label">Display Theme</span>
           <div class="theme-mode-grid">
             {#each backgroundModes as mode}
-              {@const isSelected = (mode.isAmoled && currentSettings.is_amoled) || (!currentSettings.is_amoled && currentSettings.theme === mode.theme)}
+              {@const isSelected = mode.isAmoled ? Boolean(currentSettings.is_amoled) : (!currentSettings.is_amoled && currentSettings.theme === mode.theme)}
               <button
                 type="button"
                 class="theme-card"
@@ -597,6 +637,37 @@
         </div>
       </section>
 
+      <section class="settings-card">
+        <div class="card-header">
+          <div class="header-icon">
+            <Globe size={18} />
+          </div>
+          <div class="header-text">
+            <h2>Custom Source Domains</h2>
+            <p>Override source mirror URLs immediately without waiting for an update</p>
+          </div>
+        </div>
+
+        <div class="field-block">
+          <label class="field-label" for="custom-domains">Overrides (one per line: SOURCE_ID=https://new-domain.com)</label>
+          <textarea
+            id="custom-domains"
+            class="text-input domains-textarea"
+            rows="4"
+            bind:value={customDomainsText}
+            placeholder="ASURASCANS=https://asuracomic.net&#10;zibra:kiryuu=kiryuu.io"
+          ></textarea>
+        </div>
+
+        <div class="setting-action-row">
+          <span class="toggle-desc">Applied immediately to builtin and catalog sources upon saving.</span>
+          <button type="button" class="about-action-btn" on:click={saveCustomDomains}>
+            <Check size={14} />
+            <span>Save Domains</span>
+          </button>
+        </div>
+      </section>
+
       <!-- 4. ABOUT SECTION -->
       <section class="settings-card about-shortcut-card">
         <div class="about-card-content">
@@ -604,7 +675,7 @@
             <img src="/logo.png" alt="ZibraX" class="settings-logo-img" />
             <div>
               <h2 class="card-title">ZibraX Desktop</h2>
-              <p class="card-subtitle">v2.2.2 • Rust Engine & Svelte 5</p>
+              <p class="card-subtitle">v2.3.0 • Rust Engine & Svelte 5</p>
             </div>
           </div>
           <button class="about-action-btn" on:click={() => navigate('about')}>
@@ -1111,5 +1182,12 @@
 
   .text-input:focus {
     border-color: var(--z-accent);
+  }
+
+  .domains-textarea {
+    resize: vertical;
+    min-height: 92px;
+    font-family: var(--z-font-mono);
+    line-height: 1.5;
   }
 </style>

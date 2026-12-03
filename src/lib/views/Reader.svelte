@@ -1,12 +1,16 @@
 <script>
   import { onMount, onDestroy, tick } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
-  import { listen } from '@tauri-apps/api/event';
   import { appState, goBack, notify, updateSettings, toChronologicalChapters, mediaUrl, plainSnapshot } from '../stores/app.svelte.js';
+  import CloudflareGate from '../components/CloudflareGate.svelte';
   import {
     clampZoom,
     needsNextChapterFetch,
     getNextSequentialPageToLoad,
+    alignDoubleSpreadIndex,
+    computeDoubleNavStep,
+    computeSinglePageSize,
+    computeDoubleSpreadSizes,
   } from '../utils/readerNav.js';
   import {
     ArrowLeft, Settings, ZoomIn, ZoomOut, ChevronLeft, ChevronRight,
@@ -42,7 +46,7 @@
 
   let loading = true;
   let loadError = null;
-  let unlistenCf = null;
+  let showCfModal = false;
   let currentGlobalIdx = 0;
   let showHud = true;
   let showSettings = false;
@@ -50,6 +54,7 @@
 
   // Sequential page load state: key -> 'loading' | 'loaded' | 'slow' | 'error'
   let pageStates = {};
+  let pageDimensions = {};
   const loadTimers = new Map();
   const preloadImages = new Map();
   let scrollRafId = null;
@@ -58,6 +63,8 @@
   // Reader configuration (loaded from settings or defaults)
   let readerMode = 'webtoon'; // 'webtoon' | 'single' | 'double'
   let readingDirection = 'LTR'; // 'LTR' | 'RTL'
+  let pagedFitMode = 'screen'; // 'screen' | 'width'
+  let coverOffset = true;
   let pageGap = 0; // 0, 4, 8 px for webtoon
   let zoomPercent = 100;
   let contrast = 100; // 50 to 150
@@ -65,6 +72,9 @@
   let invertColors = false;
 
   let scrollContainer;
+  let viewportWidth = 1200;
+  let viewportHeight = 800;
+  let resizeObserver = null;
   let draggingSlider = null;
   const measuredHeights = new Map();
 
@@ -115,16 +125,18 @@
   $: nextChapterObj = hasNextChapter ? orderedChapters[nextChapterToLoadIdx] : null;
 
   // Double spread computed pages within the current chapter
-  $: isCoverSpread = readerMode === 'double' && currentPageInChapter === 0;
+  $: isCoverSpread = readerMode === 'double' && coverOffset && currentPageInChapter === 0;
   $: spreadEntries = (() => {
     if (readerMode !== 'double' || !activeFlatPage) return [];
     const blockStart = currentGlobalIdx - currentPageInChapter;
     const blockEnd = blockStart + currentChapterTotalPages - 1;
 
-    if (currentPageInChapter === 0) {
+    if (coverOffset && currentPageInChapter === 0) {
       return [flatPages[blockStart]].filter(Boolean);
     }
-    const basePageInCh = currentPageInChapter % 2 === 1 ? currentPageInChapter : currentPageInChapter - 1;
+    const basePageInCh = coverOffset
+      ? (currentPageInChapter % 2 === 1 ? currentPageInChapter : currentPageInChapter - 1)
+      : (currentPageInChapter % 2 === 0 ? currentPageInChapter : currentPageInChapter - 1);
     const g1 = blockStart + basePageInCh;
     const g2 = g1 + 1 <= blockEnd ? g1 + 1 : -1;
     const p1 = flatPages[g1];
@@ -135,6 +147,21 @@
     }
     return [p1, p2].filter(Boolean);
   })();
+
+  $: spreadPageLabel =
+    readerMode === 'double' && spreadEntries.length === 2
+      ? `${Math.min(spreadEntries[0].pageIdx, spreadEntries[1].pageIdx) + 1}–${Math.max(spreadEntries[0].pageIdx, spreadEntries[1].pageIdx) + 1}`
+      : `${currentPageInChapter + 1}`;
+
+  $: singlePageSize =
+    readerMode === 'single' && activeFlatPage
+      ? computeSinglePageSize(pageDimensions[activeFlatPage.key], viewportWidth, viewportHeight, zoomPercent, pagedFitMode)
+      : null;
+
+  $: doubleSpreadSizes =
+    readerMode === 'double'
+      ? computeDoubleSpreadSizes(spreadEntries, pageDimensions, viewportWidth, viewportHeight, zoomPercent, 2)
+      : {};
 
   function clearAllLoadTimers() {
     for (const timer of loadTimers.values()) {
@@ -152,8 +179,17 @@
     }
   }
 
-  function markPageLoaded(key) {
+  function markPageLoaded(key, imgNode = null) {
     clearTimerFor(key);
+    if (imgNode && imgNode.naturalWidth > 0 && imgNode.naturalHeight > 0) {
+      const prev = pageDimensions[key];
+      if (!prev || prev.width !== imgNode.naturalWidth || prev.height !== imgNode.naturalHeight) {
+        pageDimensions = {
+          ...pageDimensions,
+          [key]: { width: imgNode.naturalWidth, height: imgNode.naturalHeight },
+        };
+      }
+    }
     if (pageStates[key] !== 'loaded') {
       pageStates = { ...pageStates, [key]: 'loaded' };
     }
@@ -179,13 +215,13 @@
 
   function trackCachedLoad(node, key) {
     if (node.complete && node.naturalWidth > 0) {
-      markPageLoaded(key);
+      markPageLoaded(key, node);
     }
     return {
       update(newKey) {
         key = newKey;
         if (node.complete && node.naturalWidth > 0) {
-          markPageLoaded(key);
+          markPageLoaded(key, node);
         }
       },
     };
@@ -227,7 +263,7 @@
       if (!isCurrentlyRendered && !preloadImages.has(key)) {
         const img = new Image();
         preloadImages.set(key, img);
-        img.onload = () => markPageLoaded(key);
+        img.onload = () => markPageLoaded(key, img);
         img.onerror = () => markPageError(key);
         img.src = pageMediaSrc(item);
       }
@@ -316,6 +352,7 @@
     nextChapterError = null;
     clearAllLoadTimers();
     pageStates = {};
+    pageDimensions = {};
     loadedChapters = [];
     currentGlobalIdx = 0;
 
@@ -387,18 +424,18 @@
     }
   }
 
-  async function handleSolveCloudflare() {
+  function handleSolveCloudflare() {
     if (!manga) return;
-    try {
-      const targetUrl = activeChapter?.url || nextChapterObj?.url || manga.url || 'https://google.com';
-      await invoke('open_cloudflare_solver', {
-        url: targetUrl,
-        title: `${manga.title} — Z Browser Verification`,
-        sourceId: manga.source_id,
-      });
-      notify('Opening Z Browser for verification...');
-    } catch (e) {
-      notify('Solver error: ' + e);
+    showCfModal = true;
+  }
+
+  function reloadAfterCloudflare() {
+    showCfModal = false;
+    if (loadedChapters.length === 0) {
+      loadInitialChapter();
+    } else if (nextChapterError) {
+      nextChapterError = null;
+      loadNextChapter();
     }
   }
 
@@ -423,7 +460,9 @@
     }
 
     if (e.key === 'Escape') {
-      if (showSettings) {
+      if (showCfModal) {
+        showCfModal = false;
+      } else if (showSettings) {
         showSettings = false;
       } else if (isFullscreen) {
         toggleFullscreen();
@@ -480,17 +519,7 @@
     }
 
     if (readerMode === 'double' && activeFlatPage) {
-      const blockStart = currentGlobalIdx - currentPageInChapter;
-      const blockEnd = blockStart + currentChapterTotalPages - 1;
-      let nextIdx;
-      if (currentPageInChapter === 0) {
-        nextIdx = blockStart + 1 <= blockEnd ? blockStart + 1 : blockEnd + 1;
-      } else {
-        const baseInCh = currentPageInChapter % 2 === 1 ? currentPageInChapter : currentPageInChapter - 1;
-        const candidate = blockStart + baseInCh + 2;
-        nextIdx = candidate <= blockEnd ? candidate : blockEnd + 1;
-      }
-
+      const nextIdx = computeDoubleNavStep(flatPages, currentGlobalIdx, 1, coverOffset);
       if (nextIdx >= flatPages.length && hasNextChapter) {
         const ok = await loadNextChapter();
         if (!ok) return;
@@ -518,18 +547,9 @@
     }
 
     if (readerMode === 'double' && activeFlatPage) {
-      if (currentPageInChapter === 0) {
-        if (currentGlobalIdx > 0) {
-          setGlobalPage(currentGlobalIdx - 1);
-        }
-        return;
-      }
-      const blockStart = currentGlobalIdx - currentPageInChapter;
-      if (currentPageInChapter <= 2) {
-        setGlobalPage(blockStart);
-      } else {
-        const baseInCh = currentPageInChapter % 2 === 1 ? currentPageInChapter : currentPageInChapter - 1;
-        setGlobalPage(blockStart + Math.max(1, baseInCh - 2));
+      const prevIdx = computeDoubleNavStep(flatPages, currentGlobalIdx, -1, coverOffset);
+      if (prevIdx !== currentGlobalIdx) {
+        setGlobalPage(prevIdx);
       }
       return;
     }
@@ -641,16 +661,32 @@
 
   async function changeReaderMode(mode) {
     readerMode = mode;
+    if (mode === 'double' && activeFlatPage) {
+      currentGlobalIdx = alignDoubleSpreadIndex(currentGlobalIdx, activeFlatPage.pageIdx, coverOffset);
+    }
     if (appState.settings) {
       appState.settings.reader_mode = mode === 'webtoon' ? 'Vertical' : mode === 'double' ? 'Double' : 'Single';
       updateSettings(appState.settings);
     }
     await tick();
-    if (mode === 'webtoon' && scrollContainer) {
-      const targetSlot = scrollContainer.querySelector(`[data-global-index="${currentGlobalIdx}"]`);
-      if (targetSlot) targetSlot.scrollIntoView({ behavior: 'auto' });
+    if (scrollContainer) {
+      if (mode === 'webtoon') {
+        const targetSlot = scrollContainer.querySelector(`[data-global-index="${currentGlobalIdx}"]`);
+        if (targetSlot) targetSlot.scrollIntoView({ behavior: 'auto' });
+      } else {
+        scrollContainer.scrollTop = 0;
+        scrollContainer.scrollLeft = 0;
+      }
     }
     pumpPageLoader();
+  }
+
+  function toggleCoverOffset() {
+    coverOffset = !coverOffset;
+    if (readerMode === 'double' && activeFlatPage) {
+      currentGlobalIdx = alignDoubleSpreadIndex(currentGlobalIdx, activeFlatPage.pageIdx, coverOffset);
+      pumpPageLoader();
+    }
   }
 
   function changeDirection(dir) {
@@ -708,32 +744,30 @@
       pageGap = appState.settings.seam_trim_px;
     }
 
+    if (scrollContainer && typeof ResizeObserver !== 'undefined') {
+      const updateVp = () => {
+        if (!scrollContainer) return;
+        viewportWidth = Math.max(320, scrollContainer.clientWidth);
+        viewportHeight = Math.max(240, scrollContainer.clientHeight);
+      };
+      updateVp();
+      resizeObserver = new ResizeObserver(updateVp);
+      resizeObserver.observe(scrollContainer);
+    }
+
     if (manga) {
       invoke('record_history', { manga: plainSnapshot(manga) }).catch(() => {});
     }
     loadInitialChapter();
-    try {
-      unlistenCf = await listen('cloudflare-solved', (event) => {
-        if (event.payload?.source_id === manga?.source_id) {
-          notify('Cloudflare verification passed! Reloading...');
-          if (loadedChapters.length === 0) {
-            loadInitialChapter();
-          } else if (nextChapterError) {
-            nextChapterError = null;
-            loadNextChapter();
-          }
-        }
-      });
-    } catch (_) {}
   });
 
   onDestroy(() => {
     window.removeEventListener('keydown', handleKeydown);
+    if (resizeObserver) resizeObserver.disconnect();
     if (scrollRafId !== null) cancelAnimationFrame(scrollRafId);
     clearAllLoadTimers();
     lastSavedKey = '';
     saveCurrentProgress();
-    if (unlistenCf) unlistenCf();
   });
 </script>
 
@@ -786,11 +820,7 @@
       </div>
 
       <span class="page-counter">
-        {#if readerMode === 'double' && currentPageInChapter > 0 && currentPageInChapter < currentChapterTotalPages - 1}
-          {currentPageInChapter}–{currentPageInChapter + 1} / {currentChapterTotalPages}
-        {:else}
-          {currentPageInChapter + 1} / {currentChapterTotalPages}
-        {/if}
+        {spreadPageLabel} / {currentChapterTotalPages}
       </span>
 
       <button
@@ -837,25 +867,19 @@
         <p>Loading chapter pages...</p>
       </div>
     {:else if loadError || flatPages.length === 0}
-      <div class="reader-error-state" role="alert" on:click|stopPropagation on:keydown|stopPropagation>
-        <ShieldAlert size={40} class="cf-alert-icon" />
-        <h2>Unable to load chapter images</h2>
-        <p class="error-msg">{loadError || 'Empty page list returned.'}</p>
-        <p class="error-sub">This source may require passing a Cloudflare challenge or captcha check.</p>
-        <div class="error-btn-row">
-          <button class="cf-solve-btn" on:click={handleSolveCloudflare}>
-            <ShieldAlert size={16} />
-            Pass Cloudflare
-          </button>
-          <button class="cf-retry-btn" on:click={loadInitialChapter}>
-            <RotateCcw size={15} />
-            Retry
-          </button>
-          <button class="cf-back-btn" on:click={exitReader}>
-            <ArrowLeft size={15} />
-            Back
-          </button>
-        </div>
+      <div class="reader-cf-wrap" role="presentation" on:click|stopPropagation on:keydown|stopPropagation>
+        <CloudflareGate
+          sourceId={manga?.source_id || ''}
+          sourceName={manga?.title || 'Source'}
+          targetUrl={activeChapter?.url || manga?.url || ''}
+          errorMessage={loadError || 'Empty page list returned.'}
+          onSolved={loadInitialChapter}
+          onRetry={loadInitialChapter}
+        />
+        <button class="cf-back-btn" on:click={exitReader}>
+          <ArrowLeft size={15} />
+          Back
+        </button>
       </div>
 
     {:else if readerMode === 'webtoon'}
@@ -893,7 +917,7 @@
                 decoding="async"
                 class="reader-page-img"
                 use:trackCachedLoad={item.key}
-                on:load={() => markPageLoaded(item.key)}
+                on:load={(e) => markPageLoaded(item.key, e.currentTarget)}
                 on:error={() => markPageError(item.key)}
               />
               {#if pageStates[item.key] !== 'loaded'}
@@ -929,18 +953,21 @@
             <span>Loading {nextChapterObj?.title || 'next chapter'}...</span>
           </div>
         {:else if nextChapterError}
-          <div class="chapter-end-card" role="region" tabindex="-1" on:click|stopPropagation on:keydown|stopPropagation>
-            <span class="end-badge error">CHAPTER LOAD ERROR</span>
-            <p class="end-title">{nextChapterObj?.title || 'Next Chapter'}</p>
-            <p class="next-err-text">{nextChapterError}</p>
-            <div class="end-actions">
-              <button class="end-btn" on:click={() => { nextChapterError = null; loadNextChapter(); }}>
-                <RotateCcw size={14} /> Retry Next Chapter
-              </button>
-              <button class="end-btn secondary" on:click={handleSolveCloudflare}>
-                <ShieldAlert size={14} /> Pass Cloudflare
-              </button>
-            </div>
+          <div class="chapter-cf-wrap" role="presentation" on:click|stopPropagation on:keydown|stopPropagation>
+            <CloudflareGate
+              sourceId={manga?.source_id || ''}
+              sourceName={nextChapterObj?.title || manga?.title || 'Next Chapter'}
+              targetUrl={nextChapterObj?.url || manga?.url || ''}
+              errorMessage={nextChapterError}
+              onSolved={() => {
+                nextChapterError = null;
+                loadNextChapter();
+              }}
+              onRetry={() => {
+                nextChapterError = null;
+                loadNextChapter();
+              }}
+            />
           </div>
         {:else if !hasNextChapter}
           <div class="chapter-end-card" role="region" tabindex="-1" on:click|stopPropagation on:keydown|stopPropagation>
@@ -961,14 +988,37 @@
       >
         <div class="double-page-row" class:single-cover={isCoverSpread}>
           {#each spreadEntries as entry (entry.key)}
-            <img
-              src={pageMediaSrc(entry)}
-              alt="Page {entry.pageIdx + 1}"
-              class="reader-spread-img"
-              use:trackCachedLoad={entry.key}
-              on:load={() => markPageLoaded(entry.key)}
-              on:error={() => markPageError(entry.key)}
-            />
+            {@const sz = doubleSpreadSizes[entry.key]}
+            <div class="paged-slot">
+              {#if pageStates[entry.key] === 'error'}
+                <button
+                  type="button"
+                  class="page-error-box paged-error-card"
+                  on:click|stopPropagation={() => retryPage(entry.key)}
+                >
+                  <span>Page {entry.pageIdx + 1} failed to load</span>
+                  <span class="page-retry-btn">
+                    <RotateCcw size={13} />
+                    Retry
+                  </span>
+                </button>
+              {:else}
+                <img
+                  src={pageMediaSrc(entry)}
+                  alt="Page {entry.pageIdx + 1}"
+                  class="reader-spread-img"
+                  style={sz ? `width: ${sz.width}px; height: ${sz.height}px; max-width: none; max-height: none;` : undefined}
+                  use:trackCachedLoad={entry.key}
+                  on:load={(e) => markPageLoaded(entry.key, e.currentTarget)}
+                  on:error={() => markPageError(entry.key)}
+                />
+                {#if pageStates[entry.key] !== 'loaded'}
+                  <div class="page-loading-overlay">
+                    <div class="mini-spinner"></div>
+                  </div>
+                {/if}
+              {/if}
+            </div>
           {/each}
         </div>
       </div>
@@ -981,14 +1031,36 @@
       >
         {#if activeFlatPage}
           {#key activeFlatPage.key}
-            <img
-              src={pageMediaSrc(activeFlatPage)}
-              alt="Page {activeFlatPage.pageIdx + 1}"
-              class="reader-single-img"
-              use:trackCachedLoad={activeFlatPage.key}
-              on:load={() => markPageLoaded(activeFlatPage.key)}
-              on:error={() => markPageError(activeFlatPage.key)}
-            />
+            <div class="paged-slot">
+              {#if pageStates[activeFlatPage.key] === 'error'}
+                <button
+                  type="button"
+                  class="page-error-box paged-error-card"
+                  on:click|stopPropagation={() => retryPage(activeFlatPage.key)}
+                >
+                  <span>Page {activeFlatPage.pageIdx + 1} failed to load</span>
+                  <span class="page-retry-btn">
+                    <RotateCcw size={13} />
+                    Retry
+                  </span>
+                </button>
+              {:else}
+                <img
+                  src={pageMediaSrc(activeFlatPage)}
+                  alt="Page {activeFlatPage.pageIdx + 1}"
+                  class="reader-single-img"
+                  style={singlePageSize ? `width: ${singlePageSize.width}px; height: ${singlePageSize.height}px; max-width: none; max-height: none;` : undefined}
+                  use:trackCachedLoad={activeFlatPage.key}
+                  on:load={(e) => markPageLoaded(activeFlatPage.key, e.currentTarget)}
+                  on:error={() => markPageError(activeFlatPage.key)}
+                />
+                {#if pageStates[activeFlatPage.key] !== 'loaded'}
+                  <div class="page-loading-overlay">
+                    <div class="mini-spinner"></div>
+                  </div>
+                {/if}
+              {/if}
+            </div>
           {/key}
         {/if}
       </div>
@@ -1058,6 +1130,40 @@
               <span>LTR (Western)</span>
             </button>
           </div>
+        </div>
+      {/if}
+
+      {#if readerMode === 'single'}
+        <div class="drawer-group">
+          <span class="drawer-group-label">Page Scaling</span>
+          <div class="segmented-control">
+            <button
+              class="seg-item"
+              class:active={pagedFitMode === 'screen'}
+              on:click={() => (pagedFitMode = 'screen')}
+            >
+              <span>Fit Screen</span>
+            </button>
+            <button
+              class="seg-item"
+              class:active={pagedFitMode === 'width'}
+              on:click={() => (pagedFitMode = 'width')}
+            >
+              <span>Fit Width</span>
+            </button>
+          </div>
+        </div>
+      {:else if readerMode === 'double'}
+        <div class="toggle-row">
+          <span class="drawer-group-label">Separate Cover Page</span>
+          <button
+            class="switch-btn"
+            class:checked={coverOffset}
+            aria-label="Toggle separate cover page"
+            on:click={toggleCoverOffset}
+          >
+            <div class="switch-ball"></div>
+          </button>
         </div>
       {/if}
 
@@ -1165,7 +1271,7 @@
       </button>
 
       <div class="bottom-page-indicator">
-        <span class="bottom-cur">{currentPageInChapter + 1}</span>
+        <span class="bottom-cur">{spreadPageLabel}</span>
         <span class="bottom-sep">/</span>
         <span class="bottom-total">{currentChapterTotalPages}</span>
       </div>
@@ -1180,6 +1286,27 @@
       </button>
     </div>
   </footer>
+
+  {#if showCfModal}
+    <div
+      class="cf-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      tabindex="-1"
+      on:click|stopPropagation|self={() => (showCfModal = false)}
+      on:keydown|stopPropagation={(e) => e.key === 'Escape' && (showCfModal = false)}
+    >
+      <CloudflareGate
+        modal={true}
+        sourceId={manga?.source_id || ''}
+        sourceName={manga?.title || 'Source'}
+        targetUrl={activeChapter?.url || nextChapterObj?.url || manga?.url || ''}
+        onSolved={reloadAfterCloudflare}
+        onRetry={reloadAfterCloudflare}
+        onClose={() => (showCfModal = false)}
+      />
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -1401,8 +1528,8 @@
   }
 
   .reader-canvas {
-    width: 100vw;
-    height: 100vh;
+    width: 100%;
+    height: 100%;
     overflow: auto;
     display: block;
     background: var(--z-reader-bg, #1c1a24);
@@ -1551,20 +1678,10 @@
     border-radius: 9999px;
   }
 
-  .end-badge.error {
-    color: #ef4444;
-    background: rgba(239, 68, 68, 0.12);
-  }
-
   .end-title {
     font-size: var(--z-text-sm);
     color: var(--z-text);
     font-weight: 600;
-  }
-
-  .next-err-text {
-    font-size: var(--z-text-xs);
-    color: var(--z-text-muted);
   }
 
   .end-actions {
@@ -1590,12 +1707,6 @@
     transition: opacity 0.2s;
   }
 
-  .end-btn.secondary {
-    background: var(--z-surface);
-    color: var(--z-text);
-    border: 1px solid var(--z-border);
-  }
-
   .end-btn:hover {
     opacity: 0.9;
   }
@@ -1615,7 +1726,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 4px;
+    gap: 2px;
     box-sizing: border-box;
   }
 
@@ -1623,11 +1734,26 @@
     justify-content: center;
   }
 
+  .paged-slot {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .paged-error-card {
+    min-width: 240px;
+    min-height: 220px;
+    background: var(--z-surface);
+    border: 1px solid var(--z-border);
+    border-radius: var(--z-radius-lg);
+  }
+
   .reader-spread-img {
-    height: calc(100vh * var(--zoom, 1));
     max-height: calc(100vh * var(--zoom, 1));
-    max-width: calc(50vw * var(--zoom, 1) - 4px);
+    max-width: calc(50vw * var(--zoom, 1) - 2px);
     width: auto;
+    height: auto;
     object-fit: contain;
     user-select: none;
     display: block;
@@ -1650,10 +1776,10 @@
   }
 
   .reader-single-img {
-    height: calc(100vh * var(--zoom, 1));
     max-height: calc(100vh * var(--zoom, 1));
-    width: auto;
     max-width: calc(100vw * var(--zoom, 1));
+    width: auto;
+    height: auto;
     object-fit: contain;
     user-select: none;
     display: block;
@@ -1921,50 +2047,36 @@
     to { transform: rotate(360deg); }
   }
 
-  .reader-error-state {
+  .reader-cf-wrap {
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
     min-height: 80vh;
-    padding: var(--z-space-8);
-    text-align: center;
-    max-width: 480px;
-    margin: 0 auto;
+    padding: var(--z-space-6);
+    gap: var(--z-space-2);
   }
 
-  :global(.cf-alert-icon) {
-    color: #a78bfa;
-    margin-bottom: var(--z-space-4);
+  .chapter-cf-wrap {
+    width: 100%;
+    display: flex;
+    justify-content: center;
+    margin-top: 24px;
   }
 
-  .reader-error-state h2 {
-    font-size: var(--z-text-xl);
-    font-weight: 700;
-    color: var(--z-text);
-    margin-bottom: var(--z-space-2);
-  }
-
-  .error-msg {
-    font-size: var(--z-text-sm);
-    color: #ef4444;
-    margin-bottom: var(--z-space-2);
-  }
-
-  .error-sub {
-    font-size: var(--z-text-xs);
-    color: var(--z-text-muted);
-    line-height: 1.5;
-    margin-bottom: var(--z-space-6);
-  }
-
-  .error-btn-row {
+  .cf-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    background: rgba(0, 0, 0, 0.7);
+    backdrop-filter: blur(8px);
     display: flex;
     align-items: center;
-    gap: var(--z-space-3);
+    justify-content: center;
+    padding: var(--z-space-4);
   }
 
-  .cf-solve-btn, .cf-retry-btn, .cf-back-btn {
+  .cf-back-btn {
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -1975,28 +2087,6 @@
     border: 1px solid var(--z-border);
     cursor: pointer;
     transition: all 0.2s ease;
-  }
-
-  .cf-solve-btn {
-    background: #4f46e5;
-    color: #ffffff;
-    border-color: #4f46e5;
-  }
-
-  .cf-solve-btn:hover {
-    background: #4338ca;
-  }
-
-  .cf-retry-btn {
-    background: var(--z-surface-raised);
-    color: var(--z-text);
-  }
-
-  .cf-retry-btn:hover {
-    background: var(--z-border-hover);
-  }
-
-  .cf-back-btn {
     background: transparent;
     color: var(--z-text-muted);
   }

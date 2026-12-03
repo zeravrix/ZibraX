@@ -10,8 +10,6 @@ zibra-core = { path = "../zibra-core" }
 anyhow.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
-image.workspace = true
-imagesize.workspace = true
 moka.workspace = true
 parking_lot.workspace = true
 sha2.workspace = true

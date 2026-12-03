@@ -122,7 +122,11 @@ pub fn build(
             }
             _ => {
                 // GenericHtmlEngine supports WpComics, Mmrcms, Foolslide, HeanCms, OneManga, Mangabox, etc.
-                Arc::new(GenericHtmlEngine::new(id, &r.title, url, &r.lang, rank, tags, client.clone()))
+                let mut e = GenericHtmlEngine::new(id, &r.title, url, &r.lang, rank, tags, client.clone());
+                if let Some(p) = &r.list_path {
+                    e = e.with_list_path(p);
+                }
+                Arc::new(e)
             }
         };
         out.push(src);

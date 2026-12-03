@@ -1,4 +1,4 @@
-use crate::models::{Chapter, Manga, ReadingProgress};
+use crate::models::{Manga, ReadingProgress};
 use chrono::Utc;
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -141,29 +141,18 @@ impl LibraryStore {
     }
 
     pub fn list_history(&self) -> Vec<Manga> {
-        self.list_history_with_timestamps()
-            .into_iter()
-            .map(|(m, _)| m)
-            .collect()
-    }
-
-    pub fn list_history_with_timestamps(&self) -> Vec<(Manga, i64)> {
         let conn = self.conn.lock();
         let mut stmt = match conn.prepare(
-            "SELECT id, title, cover_url, description, source_id, author, artist, genres_json, status, cached_chapter_count, url, is_manhwa, last_accessed
+            "SELECT id, title, cover_url, description, source_id, author, artist, genres_json, status, cached_chapter_count, url, is_manhwa
              FROM history_manga ORDER BY last_accessed DESC LIMIT 250",
         ) {
             Ok(s) => s,
             Err(_) => return Vec::new(),
         };
 
-        stmt.query_map([], |row| {
-            let manga = Self::row_to_manga(row)?;
-            let ts: i64 = row.get(12)?;
-            Ok((manga, ts))
-        })
-        .map(|rows| rows.filter_map(Result::ok).collect())
-        .unwrap_or_default()
+        stmt.query_map([], Self::row_to_manga)
+            .map(|rows| rows.filter_map(Result::ok).collect())
+            .unwrap_or_default()
     }
 
     pub fn is_favorite(&self, manga_id: &str) -> bool {
@@ -261,10 +250,6 @@ impl LibraryStore {
         }
     }
 
-    pub fn set_manga_status(&self, manga_id: &str, status: &str) -> anyhow::Result<()> {
-        self.set_manga_status_with_manga(None, manga_id, status)
-    }
-
     pub fn set_manga_status_with_manga(
         &self,
         manga: Option<&Manga>,
@@ -299,10 +284,6 @@ impl LibraryStore {
         Ok(())
     }
 
-    pub fn toggle_favorite(&self, manga: &Manga) -> bool {
-        self.toggle_favorite_result(manga).unwrap_or(false)
-    }
-
     pub fn toggle_favorite_result(&self, manga: &Manga) -> anyhow::Result<bool> {
         if self.is_favorite(&manga.id) {
             self.remove_favorite(&manga.id)?;
@@ -333,7 +314,10 @@ impl LibraryStore {
                  description = CASE WHEN excluded.description != '' THEN excluded.description ELSE history_manga.description END,
                  author = COALESCE(excluded.author, history_manga.author),
                  genres_json = CASE WHEN excluded.genres_json != '[]' THEN excluded.genres_json ELSE history_manga.genres_json END,
-                 status = COALESCE(excluded.status, history_manga.status),
+                 status = CASE
+                     WHEN history_manga.status = 'COMPLETED' THEN history_manga.status
+                     ELSE COALESCE(excluded.status, history_manga.status)
+                 END,
                  url = COALESCE(excluded.url, history_manga.url),
                  is_manhwa = excluded.is_manhwa,
                  last_accessed = excluded.last_accessed",
@@ -486,63 +470,6 @@ impl LibraryStore {
         )
         .optional()
         .unwrap_or(None)
-    }
-
-    pub fn cache_chapters(&self, manga_id: &str, chapters: &[Chapter]) {
-        let mut conn = self.conn.lock();
-        if let Ok(tx) = conn.transaction() {
-            for ch in chapters {
-                let _ = tx.execute(
-                    "INSERT INTO cached_chapters (manga_id, chapter_id, title, number, source_id, volume, scanlator, upload_date, url, is_locked)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                     ON CONFLICT(manga_id, chapter_id) DO UPDATE SET
-                         title = excluded.title,
-                         number = excluded.number,
-                         upload_date = COALESCE(excluded.upload_date, cached_chapters.upload_date)",
-                    params![
-                        manga_id,
-                        ch.id,
-                        ch.title,
-                        ch.number,
-                        ch.source_id,
-                        ch.volume,
-                        ch.scanlator,
-                        ch.upload_date,
-                        ch.url,
-                        if ch.is_locked { 1 } else { 0 },
-                    ],
-                );
-            }
-            let _ = tx.commit();
-        };
-    }
-
-    pub fn get_cached_chapters(&self, manga_id: &str) -> Vec<Chapter> {
-        let conn = self.conn.lock();
-        let mut stmt = match conn.prepare(
-            "SELECT chapter_id, manga_id, title, number, source_id, volume, scanlator, upload_date, url, is_locked
-             FROM cached_chapters WHERE manga_id = ?1 ORDER BY COALESCE(number, -1.0) DESC",
-        ) {
-            Ok(s) => s,
-            Err(_) => return Vec::new(),
-        };
-
-        stmt.query_map(params![manga_id], |row| {
-            Ok(Chapter {
-                id: row.get(0)?,
-                manga_id: row.get(1)?,
-                title: row.get(2)?,
-                number: row.get(3)?,
-                source_id: row.get(4)?,
-                volume: row.get(5)?,
-                scanlator: row.get(6)?,
-                upload_date: row.get(7)?,
-                url: row.get(8)?,
-                is_locked: row.get::<_, i32>(9)? != 0,
-            })
-        })
-        .map(|rows| rows.filter_map(Result::ok).collect())
-        .unwrap_or_default()
     }
 
     fn row_to_manga(row: &rusqlite::Row<'_>) -> rusqlite::Result<Manga> {

@@ -7,7 +7,10 @@ pub mod settings;
 
 pub use archive::{natural_cmp, ArchiveImage, ChapterArchive};
 pub use backup::BackupManager;
-pub use downloader::{detect_image_ext, is_html_or_challenge, DesktopDownloader, DownloadJobState, DownloadStatus};
+pub use downloader::{
+    build_image_referers, detect_image_ext, fetch_image_with_referers, is_html_or_challenge,
+    DesktopDownloader, DownloadJobState, DownloadStatus, MAX_SAFE_IMAGE_BYTES,
+};
 pub use library::LibraryStore;
 pub use models::*;
 pub use settings::*;

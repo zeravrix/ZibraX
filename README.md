@@ -8,8 +8,8 @@
   Discover stories across 1,000+ online sources, build your library, and continue reading from the exact page where you stopped.
 
   <p>
-    <a href="https://zeravrix.pages.dev/">Official Website</a> ·
-    <a href="https://zeravrix.pages.dev/download/">Download</a> ·
+    <a href="https://zeravrix.dev/">Official Website</a> ·
+    <a href="https://zeravrix.dev/download/">Download</a> ·
     <a href="https://github.com/zeravrix/ZibraX/releases">Releases</a> ·
     <a href="https://github.com/zeravrix/ZibraX/issues">Report an Issue</a>
   </p>
@@ -126,13 +126,13 @@ ZibraX is part of the wider **ZERAVRIX** project, with separate editions for des
 | **ZERAVRIX Phone** — mobile edition | Android | Native Android | [ZERAVRIX-Phone](https://github.com/zeravrix/ZERAVRIX-Phone) |
 | **ZERAVRIX-PC** — classic desktop edition | Windows, Linux | Kotlin / JVM; Java 21 runtime | [ZERAVRIX-PC](https://github.com/zeravrix/ZERAVRIX-PC) |
 
-Visit the [official ZERAVRIX website](https://zeravrix.pages.dev/) for downloads and information about all editions.
+Visit the [official ZERAVRIX website](https://zeravrix.dev/) for downloads and information about all editions.
 
 ---
 
 ## Download and installation
 
-Get the latest version from the **[official ZERAVRIX download page](https://zeravrix.pages.dev/download/)** or the **[ZibraX GitHub Releases](https://github.com/zeravrix/ZibraX/releases)** page.
+Get the latest version from the **[official ZERAVRIX download page](https://zeravrix.dev/download/)** or the **[ZibraX GitHub Releases](https://github.com/zeravrix/ZibraX/releases)** page.
 
 - **Windows:** Download the available installer or portable release package and follow the included instructions.
 - **Linux:** Download the Linux release package, extract it, and launch the included ZibraX executable.
@@ -201,7 +201,7 @@ ZibraX/
 
 Found a bug or have an idea for an improvement? Please open an issue in the [ZibraX issue tracker](https://github.com/zeravrix/ZibraX/issues). Include your operating system, ZibraX version, and steps to reproduce the problem when possible.
 
-For downloads and information about the other editions, visit [zeravrix.pages.dev](https://zeravrix.pages.dev/).
+For downloads and information about the other editions, visit [zeravrix.dev](https://zeravrix.dev/).
 
 ## License
 

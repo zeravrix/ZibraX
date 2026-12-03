@@ -16,7 +16,8 @@
   let menuPos = { x: 0, y: 0 };
 
   $: rawCover = manga?.cover_url || '';
-  $: coverUrl = rawCover ? mediaUrl(rawCover, null, 'cover') : '';
+  $: coverReferer = manga?.url || (typeof manga?.id === 'string' && /^https?:\/\//i.test(manga.id) ? manga.id : null);
+  $: coverUrl = rawCover ? mediaUrl(rawCover, coverReferer, 'cover') : '';
   $: title = manga?.title || 'Untitled';
   $: if (rawCover !== undefined) { loaded = false; error = false; }
 
@@ -34,7 +35,7 @@
     showMenu = true;
   }
 
-  $: isCompleted = manga.status === 'COMPLETED' || progress >= 0.99;
+  $: isCompleted = manga.status === 'COMPLETED';
   $: menuItems = [
     {
       label: isFavorite ? "Remove from Favourites" : "Add to Favourites",

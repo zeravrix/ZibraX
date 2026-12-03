@@ -71,17 +71,20 @@ impl Manga {
     }
 
     pub fn is_nsfw(&self) -> bool {
-        let keywords = [
-            "18+", "+18", "nsfw", "hentai", "adult", "erotica", "smut", "porn", "xxx",
-            "ecchi", "mature", "milf", "uncensored", "doujinshi", "للكبار", "+18",
+        const KEYWORDS: &[&str] = &[
+            "18+", "+18", "r18", "nsfw", "hentai", "adult", "erotica", "erotic", "smut", "porn",
+            "xxx", "ecchi", "mature", "milf", "uncensored", "doujin", "yaoi", "yuri", "bara",
+            "futanari", "manhwa18", "manga18", "webtoon18", "toomics", "harimanga", "toonily",
+            "templetoons", "pornhwa", "للكبار", "اباحي",
         ];
         let combined = format!(
-            "{} {} {}",
+            "{} {} {} {}",
             self.title.to_lowercase(),
             self.url.as_deref().unwrap_or(&self.id).to_lowercase(),
+            self.source_id.to_lowercase(),
             self.genres.join(" ").to_lowercase()
         );
-        keywords.iter().any(|k| combined.contains(k))
+        KEYWORDS.iter().any(|k| combined.contains(k))
     }
 }
 
@@ -223,20 +226,6 @@ impl SourceTag {
             SourceTag::Nsfw => "18+ NSFW",
         }
     }
-
-    pub fn badge_color_rgb(&self) -> (u8, u8, u8) {
-        match self {
-            SourceTag::Manhwa | SourceTag::Webtoon => (111, 221, 226),
-            SourceTag::Arabic => (161, 211, 154),
-            SourceTag::English => (166, 200, 255),
-            SourceTag::OfficialApi | SourceTag::FastCdn => (255, 186, 143),
-            SourceTag::VerifiedWorking => (129, 230, 165),
-            SourceTag::Popular => (255, 177, 200),
-            SourceTag::EcdhEncrypted => (211, 187, 253),
-            SourceTag::Nsfw => (255, 82, 82),
-            _ => (188, 199, 220),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,26 +235,6 @@ pub enum CatalogSortMode {
     FastestLatency,
     Alphabetical,
     LanguageGroup,
-}
-
-impl CatalogSortMode {
-    pub const ALL: &'static [CatalogSortMode] = &[
-        CatalogSortMode::RecommendedOrder,
-        CatalogSortMode::PinnedFirst,
-        CatalogSortMode::FastestLatency,
-        CatalogSortMode::Alphabetical,
-        CatalogSortMode::LanguageGroup,
-    ];
-
-    pub fn label(&self) -> &'static str {
-        match self {
-            CatalogSortMode::RecommendedOrder => "Recommended (Priority Rank)",
-            CatalogSortMode::PinnedFirst => "Pinned First",
-            CatalogSortMode::FastestLatency => "Fastest Response (ms)",
-            CatalogSortMode::Alphabetical => "Alphabetical (A-Z)",
-            CatalogSortMode::LanguageGroup => "Language Group",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -281,19 +250,4 @@ pub struct DownloadedChapter {
     pub page_count: usize,
     pub downloaded_at: i64,
     pub archive_path: Option<PathBuf>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FeedItem {
-    pub manga: Manga,
-    pub chapter: Chapter,
-    pub is_read: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RepositorySourceDescriptor {
-    pub id: String,
-    pub name: String,
-    pub language: String,
-    pub home_url: String,
 }

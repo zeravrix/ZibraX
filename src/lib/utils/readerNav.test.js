@@ -7,6 +7,10 @@ import {
   clampZoom,
   needsNextChapterFetch,
   getNextSequentialPageToLoad,
+  alignDoubleSpreadIndex,
+  computeDoubleNavStep,
+  computeSinglePageSize,
+  computeDoubleSpreadSizes,
 } from './readerNav.js';
 
 test('navigation history pops sequentially without ping-ponging', () => {
@@ -110,4 +114,60 @@ test('clampZoom bounds properly', () => {
   assert.equal(clampZoom(20), 50);
   assert.equal(clampZoom(135), 135);
   assert.equal(clampZoom(400), 250);
+});
+
+test('double spread navigation aligns spreads and crosses chapter boundaries cleanly', () => {
+  const mkChapter = (cid, len) =>
+    Array.from({ length: len }, (_, pageIdx) => ({ key: `${cid}:${pageIdx}`, pageIdx, chapterTotalPages: len }));
+  const flat = [...mkChapter('c1', 4), ...mkChapter('c2', 3)]; // [0..3], [4..6]
+
+  // coverOffset = true: [0], [1,2], [3] | [4], [5,6]
+  assert.equal(alignDoubleSpreadIndex(2, 2, true), 1);
+  assert.equal(computeDoubleNavStep(flat, 0, 1, true), 1);
+  assert.equal(computeDoubleNavStep(flat, 1, 1, true), 3);
+  assert.equal(computeDoubleNavStep(flat, 3, 1, true), 4);
+  assert.equal(computeDoubleNavStep(flat, 4, -1, true), 3);
+  assert.equal(computeDoubleNavStep(flat, 2, -1, true), 0);
+
+  // coverOffset = false: [0,1], [2,3] | [4,5], [6]
+  assert.equal(alignDoubleSpreadIndex(1, 1, false), 0);
+  assert.equal(computeDoubleNavStep(flat, 0, 1, false), 2);
+  assert.equal(computeDoubleNavStep(flat, 2, 1, false), 4);
+  assert.equal(computeDoubleNavStep(flat, 6, 1, false), 7);
+  assert.equal(computeDoubleNavStep(flat, 4, -1, false), 2);
+});
+
+test('single and double page scalers fill available screen proportionally', () => {
+  // Upscale small manga scan (600x900) to fill 1920x1080 screen height
+  const up = computeSinglePageSize({ width: 600, height: 900 }, 1920, 1080, 100, 'screen');
+  assert.deepEqual(up, { width: 720, height: 1080 });
+
+  // Ultra-tall manhwa slice (720x3600) must stay readable width instead of 216px sliver
+  const tall = computeSinglePageSize({ width: 720, height: 3600 }, 1400, 900, 100, 'screen');
+  assert.equal(tall.width, 920);
+  assert.equal(tall.height, 4600);
+
+  // Double spread pairs scale both pages to equal height constrained by viewport width/height
+  const pair = computeDoubleSpreadSizes(
+    [{ key: 'p1' }, { key: 'p2' }],
+    { p1: { width: 800, height: 1200 }, p2: { width: 800, height: 1200 } },
+    1920,
+    1080,
+    100,
+    2
+  );
+  assert.deepEqual(pair.p1, { width: 720, height: 1080 });
+  assert.deepEqual(pair.p2, { width: 720, height: 1080 });
+
+  // Narrow window clamps pair by width seamlessly
+  const narrow = computeDoubleSpreadSizes(
+    [{ key: 'p1' }, { key: 'p2' }],
+    { p1: { width: 1000, height: 1200 }, p2: { width: 1000, height: 1200 } },
+    1202,
+    1080,
+    100,
+    2
+  );
+  assert.deepEqual(narrow.p1, { width: 600, height: 720 });
+  assert.deepEqual(narrow.p2, { width: 600, height: 720 });
 });

@@ -1,13 +1,13 @@
 use crate::extractor::{
-    extract_best_image_url, extract_chapter_pages, fetch_html_resilient, is_host_unavailable, parse_chapter_number,
-    resolve_url,
+    extract_best_image_url, extract_chapter_pages, fetch_html_resilient, is_cloudflare_challenge,
+    is_host_unavailable, lookup_domain_cookie, parse_chapter_number, resolve_url, HostUnavailable,
 };
 use crate::{MangaPageResult, Source};
 use async_trait::async_trait;
 use scraper::{ElementRef, Html, Selector};
 use std::collections::{HashMap, HashSet};
 use once_cell::sync::Lazy;
-use zibra_core::{Chapter, Manga, MangaPage, SourceTag};
+use zibra_core::{Chapter, Manga, MangaPage, SourceTag, DEFAULT_USER_AGENT};
 
 // Compiled once: parse_card runs for every card of every listing page.
 static LINK_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("a[href*='/manga/'], a[href*='/series/'], a[href*='/serie/'], a[href*='/comics/'], a[href*='/comic/'], a[href*='/webtoon/'], a[href*='/webtoons/'], a[href*='/manhwa/'], a[href*='/manhua/'], a[href*='/komik/'], a[href*='/titles/'], a[href*='/project/'], .post-title a, .entry-title a, .item-title a, h3 a, h4 a, h5 a, .thumb a, a").unwrap());
@@ -16,7 +16,7 @@ static TITLE_SEL: Lazy<Selector> =
 static IMG_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("img").unwrap());
 static LIST_CARD_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("div.row.c-tabs-item__content, div.page-item-detail, .manga__item, .manga-item, .item-summary, .bsx, .listupd .bs, .box, .page-listing-item, .item-thumb, .col-6, .col-md-2, .col-sm-3, .col-xs-4, article").unwrap());
 static LIST_DIRECT_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("a[href*='/serie/'], a[href*='/series/'], a[href*='/manga/'], a[href*='/webtoon/'], a[href*='/comics/'], a[href*='/manhwa/']").unwrap());
-static CH_LIST_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("li.wp-manga-chapter a, .chapter-item a, .listing-chapters_wrap a, #chapter-list a[href], .version-chap li a").unwrap());
+static CH_LIST_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("li.wp-manga-chapter a, .chapter-item a, .listing-chapters_wrap a, #chapter-list a[href], .version-chap li a, #chapterlist li a, .eplister ul li a, .list-chapter a").unwrap());
 static DETAIL_TITLE_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".post-title h1, .summary_content h1, h1.entry-title, h1").unwrap());
 static DETAIL_IMG_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".summary_image img, .profile-manga img, .item-thumb img, .post-thumb img, .featured-image img").unwrap());
 static DETAIL_DESC_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".description-summary, .summary__content, .summary_content, .description").unwrap());
@@ -91,6 +91,10 @@ impl MadaraEngine {
             || clean_path.contains("/author/")
             || clean_path.contains("/user/")
             || clean_path.contains("/bookmark")
+            || clean_path.contains("/feed")
+            || clean_path.contains("/page/")
+            || clean_path.contains("/wp-content/")
+            || clean_path.contains("/wp-admin/")
         {
             return None;
         }
@@ -140,12 +144,13 @@ impl MadaraEngine {
 
     /// Primary Madara listing route: POST admin-ajax.php `madara_load_more` (page is 0-based).
     async fn ajax_list(&self, page: u32, order: &str, query: Option<&str>) -> anyhow::Result<Option<Vec<Manga>>> {
+        let p = page.max(1);
         let mut form: Vec<(&str, String)> = vec![
             ("action", "madara_load_more".into()),
-            ("page", page.saturating_sub(1).to_string()),
+            ("page", p.saturating_sub(1).to_string()),
             ("template", "madara-core/content/content-search".into()),
             ("vars[s]", query.unwrap_or("").trim().to_string()),
-            ("vars[paged]", "1".into()),
+            ("vars[paged]", p.to_string()),
             ("vars[template]", "search".into()),
             ("vars[meta_query][0][relation]", "AND".into()),
             ("vars[meta_query][relation]", "AND".into()),
@@ -159,22 +164,35 @@ impl MadaraEngine {
             _ => form.push(("vars[orderby]", String::new())),
         }
         let url = format!("{}/wp-admin/admin-ajax.php", self.base_url);
-        let sent = self
+        let mut req = self
             .client
             .post(&url)
+            .header("User-Agent", DEFAULT_USER_AGENT)
             .header("Referer", format!("{}/", self.base_url))
-            .header("X-Requested-With", "XMLHttpRequest")
-            .form(&form)
-            .send()
-            .await;
+            .header("X-Requested-With", "XMLHttpRequest");
+        if let Some(cookie) = lookup_domain_cookie(&url) {
+            req = req.header("Cookie", cookie);
+        }
+        let sent = req.form(&form).send().await;
         let resp = match sent {
-            Ok(r) if r.status().is_success() => r,
+            Ok(r) => r,
             Err(e) if e.is_connect() || e.is_timeout() => {
-                return Err(crate::extractor::HostUnavailable(format!("{url}: {e}")).into())
+                return Err(HostUnavailable(format!("{url}: {e}")).into())
             }
             _ => return Ok(None),
         };
+        let status = resp.status();
         let Ok(body) = resp.text().await else { return Ok(None) };
+        if is_cloudflare_challenge(status.as_u16(), &body) {
+            return Err(HostUnavailable(format!(
+                "Cloudflare challenge on {} (HTTP {})",
+                self.name, status
+            ))
+            .into());
+        }
+        if !status.is_success() {
+            return Ok(None);
+        }
         let found = self.parse_listing(&body, &url);
         Ok((!found.is_empty()).then_some(found))
     }
@@ -187,12 +205,15 @@ impl MadaraEngine {
         }
         let candidates = if let Some(q) = query.filter(|s| !s.trim().is_empty()) {
             let enc = urlencoding::encode(q.trim());
-            vec![
+            let mut v = vec![
                 format!("{}/page/{}/?s={}&post_type=wp-manga", self.base_url, p, enc),
                 format!("{}/?s={}&post_type=wp-manga&paged={}", self.base_url, enc, p),
                 format!("{}/?s={}&page={}", self.base_url, enc, p),
-                format!("{}/?s={}", self.base_url, enc),
-            ]
+            ];
+            if p == 1 {
+                v.push(format!("{}/?s={}", self.base_url, enc));
+            }
+            v
         } else {
             let mut list = Vec::new();
             if let Some(ref lp) = self.list_path {
@@ -248,6 +269,12 @@ impl MadaraEngine {
         }
 
         if items.is_empty() {
+            if p > 1 && last_err.is_none() {
+                return Ok(MangaPageResult {
+                    items: Vec::new(),
+                    has_next_page: false,
+                });
+            }
             // Auto fallback: if latest returned 0, try popular/views
             if query.is_none() && order == "latest" {
                 if let Ok(Some(fallback_items)) = self.ajax_list(p, "views", None).await {
@@ -284,7 +311,11 @@ impl MadaraEngine {
 
         for link in doc.select(&ch_sel) {
             if let Some(href) = link.value().attr("href") {
-                if let Some(full_url) = resolve_url(manga_id, href) {
+                let h_trim = href.trim();
+                if h_trim.is_empty() || h_trim.starts_with('#') || h_trim.to_ascii_lowercase().starts_with("javascript:") {
+                    continue;
+                }
+                if let Some(full_url) = resolve_url(manga_id, h_trim) {
                     let clean_url = full_url.split("?style=paged").next().unwrap_or(&full_url).to_string();
                     if clean_url.trim_end_matches('/') == manga_id.trim_end_matches('/') || !seen.insert(clean_url.clone()) {
                         continue;
@@ -373,15 +404,25 @@ impl Source for MadaraEngine {
         // Fallback 1: Modern Madara POST <manga_url>/ajax/chapters/
         if chapters.is_empty() {
             let ajax_url = format!("{}/ajax/chapters/", manga.id.trim_end_matches('/'));
-            if let Ok(resp) = self
+            let mut req = self
                 .client
                 .post(&ajax_url)
+                .header("User-Agent", DEFAULT_USER_AGENT)
                 .header("Referer", &manga.id)
-                .header("X-Requested-With", "XMLHttpRequest")
-                .send()
-                .await
-            {
+                .header("X-Requested-With", "XMLHttpRequest");
+            if let Some(c) = lookup_domain_cookie(&ajax_url) {
+                req = req.header("Cookie", c);
+            }
+            if let Ok(resp) = req.send().await {
+                let status = resp.status();
                 if let Ok(xhr_html) = resp.text().await {
+                    if is_cloudflare_challenge(status.as_u16(), &xhr_html) {
+                        return Err(HostUnavailable(format!(
+                            "Cloudflare challenge on {} chapters (HTTP {})",
+                            self.name, status
+                        ))
+                        .into());
+                    }
                     chapters = self.parse_chapters_from_html(&xhr_html, &manga.id);
                 }
             }
@@ -399,17 +440,26 @@ impl Source for MadaraEngine {
             if let Some(data_id) = holder_id {
                 let admin_ajax = format!("{}/wp-admin/admin-ajax.php", self.base_url);
                 let body = format!("action=manga_get_chapters&manga={}", urlencoding::encode(&data_id));
-                if let Ok(resp) = self
+                let mut req = self
                     .client
                     .post(&admin_ajax)
+                    .header("User-Agent", DEFAULT_USER_AGENT)
                     .header("Referer", &manga.id)
                     .header("X-Requested-With", "XMLHttpRequest")
-                    .header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-                    .body(body)
-                    .send()
-                    .await
-                {
+                    .header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
+                if let Some(c) = lookup_domain_cookie(&admin_ajax) {
+                    req = req.header("Cookie", c);
+                }
+                if let Ok(resp) = req.body(body).send().await {
+                    let status = resp.status();
                     if let Ok(xhr_html) = resp.text().await {
+                        if is_cloudflare_challenge(status.as_u16(), &xhr_html) {
+                            return Err(HostUnavailable(format!(
+                                "Cloudflare challenge on {} chapters (HTTP {})",
+                                self.name, status
+                            ))
+                            .into());
+                        }
                         chapters = self.parse_chapters_from_html(&xhr_html, &manga.id);
                     }
                 }

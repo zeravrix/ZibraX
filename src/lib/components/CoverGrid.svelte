@@ -47,6 +47,11 @@
     width: 100%;
   }
 
+  .cover-grid > :global(*) {
+    content-visibility: auto;
+    contain-intrinsic-size: 165px 275px;
+  }
+
   @media (min-width: 1400px) {
     .cover-grid {
       grid-template-columns: repeat(auto-fill, minmax(155px, 195px));

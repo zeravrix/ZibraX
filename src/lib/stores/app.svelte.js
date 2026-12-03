@@ -112,20 +112,39 @@ export async function updateSettings(newSettings) {
   }
 }
 
-export async function toggleSourcePin(sourceId) {
-  if (!appState.settings) {
-    await loadSettings();
-  }
-  try {
-    const nextIds = await invoke('toggle_source_pin', { sourceId });
-    if (appState.settings) {
-      appState.settings = { ...plainSnapshot(appState.settings), pinned_source_ids: nextIds };
+let pinQueue = Promise.resolve();
+
+export function toggleSourcePin(sourceId) {
+  const op = pinQueue.then(async () => {
+    if (!appState.settings) {
+      await loadSettings();
     }
-    return nextIds;
-  } catch (e) {
-    notify('Failed to save pinned sources: ' + e);
-    return null;
-  }
+    const prevIds = Array.isArray(appState.settings?.pinned_source_ids)
+      ? [...appState.settings.pinned_source_ids]
+      : [];
+    const exists = prevIds.includes(sourceId);
+    const optimisticIds = exists
+      ? prevIds.filter(id => id !== sourceId)
+      : [...prevIds, sourceId];
+    if (appState.settings) {
+      appState.settings = { ...plainSnapshot(appState.settings), pinned_source_ids: optimisticIds };
+    }
+    try {
+      const nextIds = await invoke('toggle_source_pin', { sourceId });
+      if (appState.settings) {
+        appState.settings = { ...plainSnapshot(appState.settings), pinned_source_ids: nextIds };
+      }
+      return nextIds;
+    } catch (e) {
+      if (appState.settings) {
+        appState.settings = { ...plainSnapshot(appState.settings), pinned_source_ids: prevIds };
+      }
+      notify('Failed to save pinned sources: ' + e);
+      return null;
+    }
+  });
+  pinQueue = op.catch(() => {});
+  return op;
 }
 
 const PALETTE_THEMES = {

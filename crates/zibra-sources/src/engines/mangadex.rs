@@ -51,10 +51,35 @@ impl MangaDexSource {
             }
         }
 
+        let mut genres: Vec<String> = attrs
+            .get("tags")
+            .and_then(|t| t.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|tag| {
+                        tag.get("attributes")
+                            .and_then(|a| a.get("name"))
+                            .and_then(|n| n.get("en").or_else(|| n.as_object().and_then(|m| m.values().next())))
+                            .and_then(|s| s.as_str())
+                            .map(|s| s.trim().to_string())
+                    })
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(rating) = attrs.get("contentRating").and_then(|v| v.as_str()) {
+            if matches!(rating, "erotica" | "pornographic")
+                && !genres.iter().any(|g| g == "18+" || g.eq_ignore_ascii_case("nsfw"))
+            {
+                genres.push("18+".to_string());
+            }
+        }
+
         let cover_url = cover_file.map(|f| format!("https://uploads.mangadex.org/covers/{}/{}", id, f));
         let mut m = Manga::new(id, title, "MANGADEX");
         m.cover_url = cover_url;
         m.description = desc;
+        m.genres = genres;
         m.is_manhwa = is_manhwa;
         m.enrich_manhwa_tags();
         Some(m)
@@ -84,8 +109,12 @@ impl MangaDexSource {
             .and_then(|d| d.as_array())
             .map(|arr| arr.iter().filter_map(|v| self.parse_manga_data(v)).collect())
             .unwrap_or_default();
+        let total = root.get("total").and_then(|v| v.as_u64()).unwrap_or(0);
+        let offset = root.get("offset").and_then(|v| v.as_u64()).unwrap_or(0);
+        let limit = root.get("limit").and_then(|v| v.as_u64()).unwrap_or(24);
+        let has_next_page = !items.is_empty() && (total == 0 || offset + limit < total);
         Ok(MangaPageResult {
-            has_next_page: !items.is_empty(),
+            has_next_page,
             items,
         })
     }

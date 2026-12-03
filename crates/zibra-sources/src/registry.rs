@@ -1,12 +1,13 @@
 use crate::engines::{
+    asura::AsuraSource,
     azora::AzoraSource,
     dilar::DilarSource,
+    flame::FlameComicsSource,
     hijala::HijalaSource,
     local::LocalFolderSource,
     madara::MadaraEngine,
     mangadex::MangaDexSource,
     mangaswat::MangaSwatSource,
-    mangathemesia::MangaThemesiaEngine,
     servers::SelfHostedServerSource,
     teamx::TeamXSource,
 };
@@ -82,7 +83,7 @@ impl LiveSourceRegistry {
                 domain_or("MANGALEK", "https://mangalik.net"),
                 "ar",
                 5,
-                vec![SourceTag::Arabic, SourceTag::Manhwa, SourceTag::Popular, SourceTag::VerifiedWorking],
+                vec![SourceTag::Arabic, SourceTag::Manhwa, SourceTag::Popular, SourceTag::CloudflareProtected],
                 client.clone(),
             )),
             Arc::new(MadaraEngine::new(
@@ -91,26 +92,16 @@ impl LiveSourceRegistry {
                 domain_or("MANGASPARK", "https://sparkmanga.net"),
                 "ar",
                 6,
-                vec![SourceTag::Arabic, SourceTag::Manhwa, SourceTag::VerifiedWorking],
+                vec![SourceTag::Arabic, SourceTag::Manhwa, SourceTag::CloudflareProtected],
                 client.clone(),
             )),
             Arc::new(HijalaSource::new(client.clone())),
-            Arc::new(MangaThemesiaEngine::new(
-                "ASURASCANS",
-                "Asura Scans",
-                domain_or("ASURASCANS", "https://asuracomic.net"),
-                "en",
-                8,
-                vec![SourceTag::English, SourceTag::Manhwa, SourceTag::Webtoon, SourceTag::Popular, SourceTag::VerifiedWorking],
+            Arc::new(AsuraSource::new(
+                domain_or("ASURASCANS", "https://asurascans.com"),
                 client.clone(),
             )),
-            Arc::new(MangaThemesiaEngine::new(
-                "FLAMESCANS",
-                "Flame Comics",
+            Arc::new(FlameComicsSource::new(
                 domain_or("FLAMESCANS", "https://flamecomics.xyz"),
-                "en",
-                9,
-                vec![SourceTag::English, SourceTag::Manhwa, SourceTag::Webtoon, SourceTag::VerifiedWorking],
                 client.clone(),
             )),
             Arc::new(
@@ -120,20 +111,11 @@ impl LiveSourceRegistry {
                     domain_or("TOONILY", "https://toonily.com"),
                     "en",
                     10,
-                    vec![SourceTag::English, SourceTag::Manhwa, SourceTag::Webtoon, SourceTag::FastCdn],
+                    vec![SourceTag::English, SourceTag::Manhwa, SourceTag::Webtoon, SourceTag::FastCdn, SourceTag::Nsfw],
                     client.clone(),
                 )
                 .with_list_path("webtoon"),
             ),
-            Arc::new(MadaraEngine::new(
-                "HARIMANGA",
-                "HariManga",
-                domain_or("HARIMANGA", "https://harimanga.me"),
-                "en",
-                11,
-                vec![SourceTag::English, SourceTag::Manhwa, SourceTag::Webtoon],
-                client.clone(),
-            )),
             Arc::new(MadaraEngine::new(
                 "LEKMANGA",
                 "LekManga",
@@ -149,7 +131,7 @@ impl LiveSourceRegistry {
                 domain_or("ARABTOONS", "https://arabtoons.net"),
                 "ar",
                 13,
-                vec![SourceTag::Arabic, SourceTag::Manhwa, SourceTag::Webtoon],
+                vec![SourceTag::Arabic, SourceTag::Manhwa, SourceTag::Webtoon, SourceTag::Nsfw],
                 client.clone(),
             )),
             Arc::new(MadaraEngine::new(

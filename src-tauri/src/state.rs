@@ -2,7 +2,7 @@ use parking_lot::RwLock;
 use reqwest::cookie::Jar;
 use std::path::PathBuf;
 use std::sync::Arc;
-use zibra_core::{AppSettings, AppSettingsStore, DesktopDownloader, LibraryStore};
+use zibra_core::{AppSettings, AppSettingsStore, DesktopDownloader, LibraryStore, DEFAULT_USER_AGENT};
 use zibra_reader::{CoverImageCache, ReaderPagePipeline};
 use zibra_sources::LiveSourceRegistry;
 
@@ -34,7 +34,7 @@ impl AppState {
         let cookie_jar = Arc::new(Jar::default());
 
         let ua = if settings.custom_user_agent.trim().is_empty() {
-            crate::commands::DEFAULT_USER_AGENT
+            DEFAULT_USER_AGENT
         } else {
             settings.custom_user_agent.trim()
         };
@@ -77,6 +77,7 @@ impl AppState {
 
             if let Some(url) = target_url {
                 crate::commands::inject_cookie_into_jar(&cookie_jar, cookie_str, &url);
+                zibra_sources::extractor::set_domain_cookie(url.as_str(), cookie_str);
             }
         }
 

@@ -1,11 +1,15 @@
 <script>
   import { onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
-  import { openReader, openManga, mediaUrl } from '../stores/app.svelte.js';
+  import { openReader, openManga, mediaUrl, plainSnapshot } from '../stores/app.svelte.js';
   import { Play, BookOpen } from 'lucide-svelte';
 
   let recentManga = null;
   let recentProgress = null;
+
+  $: coverReferer = recentManga
+    ? recentManga.url || (typeof recentManga.id === 'string' && /^https?:\/\//i.test(recentManga.id) ? recentManga.id : null)
+    : null;
 
   async function checkRecentRead() {
     try {
@@ -27,7 +31,7 @@
       try {
         const chapters = await invoke('get_chapters', {
           sourceId: recentManga.source_id,
-          manga: recentManga,
+          manga: plainSnapshot(recentManga),
         });
         if (chapters && chapters.length > 0) {
           const targetChapter = chapters.find(c => c.id === recentProgress.chapter_id) || chapters[0];
@@ -48,7 +52,7 @@
   <button type="button" class="floating-continue-card" on:click={handleContinue}>
     <div class="thumb-wrap">
       {#if recentManga.cover_url}
-        <img src={mediaUrl(recentManga.cover_url, null, 'cover')} alt={recentManga.title} class="thumb-img" />
+        <img src={mediaUrl(recentManga.cover_url, coverReferer, 'cover')} alt={recentManga.title} class="thumb-img" />
       {:else}
         <div class="thumb-fallback">
           <BookOpen size={16} />

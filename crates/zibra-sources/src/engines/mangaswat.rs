@@ -180,7 +180,7 @@ impl Source for MangaSwatSource {
     async fn latest(&self, page: u32) -> anyhow::Result<MangaPageResult> {
         let root = self
             .api_get(&format!(
-                "/series/releases/?page_size=100&page={}",
+                "/series/?page_size=100&page={}",
                 page.max(1)
             ))
             .await?;

@@ -9,7 +9,7 @@ use scraper::{Html, Selector};
 use std::collections::{HashMap, HashSet};
 use zibra_core::{Chapter, Manga, MangaPage, SourceTag};
 
-static CARD_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".bs .bsx, .listupd .bsx, .utao .uta, article.bs, .animposx, .box, .page-item-detail, .manga-item, .col-6, article").unwrap());
+static CARD_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".bs .bsx, .listupd .bsx, .utao .uta, article.bs, .animposx, .box, .page-item-detail, .manga-item, .col-6, article, .daftar-komik li, .bge").unwrap());
 static LINK_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("a[href]").unwrap());
 static TITLE_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".tt, .entry-title, h3, h4, h5").unwrap());
 static IMG_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("img").unwrap());
@@ -17,8 +17,32 @@ static DIRECT_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("a[href*='/mang
 static DETAIL_TITLE_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("h1.entry-title, .infox h1, h1").unwrap());
 static DETAIL_DESC_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".entry-content[itemprop=description], .desc, .summary__content").unwrap());
 static DETAIL_IMG_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".thumb img, .infomanga img").unwrap());
-static CH_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("#chapterlist li a, .eplister ul li a, .bxcl ul li a").unwrap());
+static CH_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("#chapterlist li a, .eplister ul li a, .bxcl ul li a, li.wp-manga-chapter a, .chapter-item a, .listing-chapters_wrap a, #Daftar_Chapter a, .daftarChapter a, .list-chapter a, td.judulseries a").unwrap());
 static NUM_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".chapternum").unwrap());
+
+fn is_non_series_url(base_url: &str, url: &str) -> bool {
+    let clean = url.trim_end_matches('/');
+    let lower = clean.to_ascii_lowercase();
+    clean == base_url
+        || lower.contains("/feed")
+        || lower.contains("/page/")
+        || lower.contains("/genre/")
+        || lower.contains("/genres/")
+        || lower.contains("/tag/")
+        || lower.contains("/bookmark")
+        || lower.contains("/account")
+        || lower.contains("/login")
+        || lower.contains("?order=")
+        || lower.ends_with("/series")
+        || lower.ends_with("/comics")
+        || lower.ends_with("/comic")
+        || lower.ends_with("/manga")
+        || lower.ends_with("/komik")
+        || lower.ends_with("/manhwa")
+        || lower.ends_with("/manhua")
+        || lower.ends_with("/latest")
+        || lower.ends_with("/popular")
+}
 
 pub struct MangaThemesiaEngine {
     id: String,
@@ -62,7 +86,7 @@ impl MangaThemesiaEngine {
         fetch_html_resilient(&self.client, url, Some(&self.base_url)).await
     }
 
-    async fn fetch_candidates(&self, candidates: &[String]) -> anyhow::Result<MangaPageResult> {
+    async fn fetch_candidates(&self, candidates: &[String], page: u32) -> anyhow::Result<MangaPageResult> {
         let card_sel = &*CARD_SEL;
         let link_sel = &*LINK_SEL;
         let title_sel = &*TITLE_SEL;
@@ -89,8 +113,7 @@ impl MangaThemesiaEngine {
                         let Some(a) = anchor_opt else { continue };
                         let Some(href) = a.value().attr("href") else { continue };
                         let Some(full_url) = resolve_url(u, href) else { continue };
-                        let clean = full_url.trim_end_matches('/');
-                        if clean == self.base_url || !seen.insert(full_url.clone()) {
+                        if is_non_series_url(&self.base_url, &full_url) || !seen.insert(full_url.clone()) {
                             continue;
                         }
                         let title = card
@@ -118,8 +141,7 @@ impl MangaThemesiaEngine {
                         for a in doc.select(&direct_sel) {
                             let Some(href) = a.value().attr("href") else { continue };
                             let Some(full_url) = resolve_url(u, href) else { continue };
-                            let clean = full_url.trim_end_matches('/');
-                            if clean == self.base_url || clean.ends_with("/series") || clean.ends_with("/comics") || clean.ends_with("/manga") || !seen.insert(full_url.clone()) {
+                            if is_non_series_url(&self.base_url, &full_url) || !seen.insert(full_url.clone()) {
                                 continue;
                             }
                             let title = a.value().attr("title")
@@ -159,6 +181,12 @@ impl MangaThemesiaEngine {
         if items.is_empty() {
             if let Some(e) = last_err {
                 return Err(e);
+            }
+            if page > 1 {
+                return Ok(MangaPageResult {
+                    has_next_page: false,
+                    items,
+                });
             }
             anyhow::bail!("0 titles matched selectors on {} (Site layout or endpoint changed)", self.name);
         }
@@ -213,7 +241,7 @@ impl Source for MangaThemesiaEngine {
                 format!("{}/page/{}/", self.base_url, p),
             ]);
         };
-        self.fetch_candidates(&candidates).await
+        self.fetch_candidates(&candidates, p).await
     }
 
     async fn latest(&self, page: u32) -> anyhow::Result<MangaPageResult> {
@@ -246,19 +274,26 @@ impl Source for MangaThemesiaEngine {
                 format!("{}/page/{}/", self.base_url, p),
             ]);
         };
-        self.fetch_candidates(&candidates).await
+        self.fetch_candidates(&candidates, p).await
     }
 
     async fn search(&self, page: u32, query: &str) -> anyhow::Result<MangaPageResult> {
         let p = page.max(1);
         let enc = urlencoding::encode(query.trim());
-        let candidates = vec![
-            format!("{}/page/{}/?s={}", self.base_url, p, enc),
-            format!("{}/?s={}", self.base_url, enc),
-            format!("{}/comics/?s={}", self.base_url, enc),
-            format!("{}/manga/?s={}", self.base_url, enc),
-        ];
-        self.fetch_candidates(&candidates).await
+        let candidates = if p <= 1 {
+            vec![
+                format!("{}/?s={}", self.base_url, enc),
+                format!("{}/comics/?s={}", self.base_url, enc),
+                format!("{}/manga/?s={}", self.base_url, enc),
+            ]
+        } else {
+            vec![
+                format!("{}/page/{}/?s={}", self.base_url, p, enc),
+                format!("{}/comics/page/{}/?s={}", self.base_url, p, enc),
+                format!("{}/manga/page/{}/?s={}", self.base_url, p, enc),
+            ]
+        };
+        self.fetch_candidates(&candidates, p).await
     }
 
     async fn details(&self, manga: &Manga) -> anyhow::Result<Manga> {

@@ -11,6 +11,9 @@ on:
 permissions:
   contents: write
 
+env:
+  VERSION: "2.3.0"
+
 jobs:
   build-linux:
     name: Build Linux (x86_64)
@@ -20,7 +23,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libssl-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libgtk-3-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev
+          sudo apt-get install -y pkg-config libssl-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libgtk-3-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev zip
       - name: Setup Node.js & build frontend
         uses: actions/setup-node@v4
         with:
@@ -44,12 +47,15 @@ jobs:
           if [ -d assets ]; then cp -r assets dist-linux/zibra-linux-x86_64/; fi
           cp distribution/linux/zibra.desktop dist-linux/zibra-linux-x86_64/
           cp LICENSE README.md dist-linux/zibra-linux-x86_64/
-          tar -czvf ZibraX-v2.2.2-Linux-x86_64.tar.gz -C dist-linux zibra-linux-x86_64
+          tar -czvf "ZibraX-v${{ env.VERSION }}-Linux-x86_64.tar.gz" -C dist-linux zibra-linux-x86_64
+          (cd dist-linux && zip -r "../ZibraX-v${{ env.VERSION }}-Linux-x86_64.zip" zibra-linux-x86_64)
       - name: Upload Linux Artifact
         uses: actions/upload-artifact@v4
         with:
           name: ZibraX-Linux-x86_64
-          path: ZibraX-v2.2.2-Linux-x86_64.tar.gz
+          path: |
+            ZibraX-v2.3.0-Linux-x86_64.tar.gz
+            ZibraX-v2.3.0-Linux-x86_64.zip
 
   build-windows:
     name: Build Windows (x64)
@@ -77,13 +83,15 @@ jobs:
       - name: Package Windows Artifacts
         shell: pwsh
         run: |
-          # 1. Portable ZIP
-          New-Item -ItemType Directory -Force -Path dist-win/ZibraX-v2.2.2-PC-Portable
-          Copy-Item target/release/zibra-desktop.exe dist-win/ZibraX-v2.2.2-PC-Portable/zibra-desktop.exe
-          Copy-Item target/release/zibra-desktop.exe dist-win/ZibraX-v2.2.2-PC-Portable/ZERAVRIX.exe
-          if (Test-Path assets) { Copy-Item -Recurse assets dist-win/ZibraX-v2.2.2-PC-Portable/ }
-          Copy-Item LICENSE, README.md dist-win/ZibraX-v2.2.2-PC-Portable/
-          Compress-Archive -Path dist-win/ZibraX-v2.2.2-PC-Portable/* -DestinationPath ZibraX-v2.2.2-PC-Portable.zip -Force
+          $v = "${{ env.VERSION }}"
+          # 1. Standalone Portable EXE + Portable ZIP
+          Copy-Item target/release/zibra-desktop.exe "ZibraX-v$v-PC-Portable.exe" -Force
+          New-Item -ItemType Directory -Force -Path "dist-win/ZibraX-v$v-PC-Portable"
+          Copy-Item target/release/zibra-desktop.exe "dist-win/ZibraX-v$v-PC-Portable/zibra-desktop.exe"
+          Copy-Item target/release/zibra-desktop.exe "dist-win/ZibraX-v$v-PC-Portable/ZERAVRIX.exe"
+          if (Test-Path assets) { Copy-Item -Recurse assets "dist-win/ZibraX-v$v-PC-Portable/" }
+          Copy-Item LICENSE, README.md "dist-win/ZibraX-v$v-PC-Portable/"
+          Compress-Archive -Path "dist-win/ZibraX-v$v-PC-Portable/*" -DestinationPath "ZibraX-v$v-PC-Portable.zip" -Force
 
           # 2. Inno Setup installer
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" distribution/windows/ZibraX.iss
@@ -96,9 +104,9 @@ jobs:
 
           $makeappx = (Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe" | Sort-Object FullName -Descending | Select-Object -First 1).FullName
           Write-Host "Using MakeAppx: $makeappx"
-          & $makeappx pack /d msix-layout /p ZERAVRIX-Store-2.2.2-x64.msix /nv
+          & $makeappx pack /d msix-layout /p "ZERAVRIX-Store-$v-x64.msix" /nv
 
-          Compress-Archive -Path ZERAVRIX-Store-2.2.2-x64.msix -DestinationPath ZERAVRIX-Store-2.2.2-x64.msixupload -Force
+          Compress-Archive -Path "ZERAVRIX-Store-$v-x64.msix" -DestinationPath "ZERAVRIX-Store-$v-x64.msixupload" -Force
 
       - name: Upload Windows Artifacts
         uses: actions/upload-artifact@v4
@@ -106,7 +114,8 @@ jobs:
           name: ZibraX-Windows-Release
           path: |
             target/release/zibra-desktop.exe
-            ZibraX-v2.2.2-PC-Portable.zip
-            ZibraX-v2.2.2-PC-Setup.exe
-            ZERAVRIX-Store-2.2.2-x64.msix
-            ZERAVRIX-Store-2.2.2-x64.msixupload
+            ZibraX-v2.3.0-PC-Portable.exe
+            ZibraX-v2.3.0-PC-Portable.zip
+            ZibraX-v2.3.0-PC-Setup.exe
+            ZERAVRIX-Store-2.3.0-x64.msix
+            ZERAVRIX-Store-2.3.0-x64.msixupload

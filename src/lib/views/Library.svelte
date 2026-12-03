@@ -4,14 +4,15 @@
   import CoverGrid from '../components/CoverGrid.svelte';
   import SearchBar from '../components/SearchBar.svelte';
   import EmptyState from '../components/EmptyState.svelte';
-  import { appState, notify, openReader, navigate, mediaUrl, plainSnapshot } from '../stores/app.svelte.js';
-  import { Heart, History, Trash2, Rss, Download, BookOpen, X } from 'lucide-svelte';
+  import { appState, notify, openReader, navigate, mediaUrl, plainSnapshot, toChronologicalChapters } from '../stores/app.svelte.js';
+  import { Heart, History, Trash2, Rss, Download, BookOpen, X, ChevronDown, ChevronRight } from 'lucide-svelte';
 
   export let mode = 'history'; // 'history' | 'favorites' | 'feed' | 'downloads'
 
   let mangas = [];
   let feedItems = [];
   let downloadItems = [];
+  let collapsedGroups = new Set();
   let loading = true;
   let searchQuery = '';
   let activeFilter = 'ALL'; // 'ALL' | 'READING' | 'COMPLETED'
@@ -66,15 +67,18 @@
         mangas = favs;
       } else if (mode === 'feed') {
         mangas = favs;
-        feedItems = await mapConcurrent(favs.slice(0, 20), 4, async (m) => {
+        const rawFeed = await mapConcurrent(favs.slice(0, 20), 4, async (m) => {
           try {
-            const chs = await invoke('get_chapters', { sourceId: m.source_id, manga: m });
+            const chs = await invoke('get_chapters', { sourceId: m.source_id, manga: plainSnapshot(m) });
             if (chs && chs.length > 0) {
-              return { manga: m, chapter: chs[0] };
+              const chrono = toChronologicalChapters(chs);
+              const newest = chrono[chrono.length - 1] || chs[0];
+              return { manga: m, chapter: newest, chapters: chs };
             }
           } catch (_) {}
           return null;
         });
+        feedItems = rawFeed.sort((a, b) => (b.chapter?.upload_date || 0) - (a.chapter?.upload_date || 0));
       } else if (mode === 'downloads') {
         await refreshDownloadsOnly();
       } else {
@@ -103,8 +107,9 @@
   async function handleCancelDownload(chapterId) {
     try {
       await invoke('cancel_download', { chapterId });
+      downloadItems = downloadItems.filter(item => item.chapter_id !== chapterId);
       await refreshDownloadsOnly();
-      notify('Download cancelled');
+      notify('Download removed');
     } catch (e) {
       notify('Failed to cancel download: ' + e);
     }
@@ -114,6 +119,7 @@
     if (!dl.archive_path) return;
     try {
       await invoke('delete_downloaded_chapter', { archivePath: dl.archive_path });
+      downloadItems = downloadItems.filter(item => item.chapter_id !== dl.chapter_id);
       await refreshDownloadsOnly();
       notify(`Deleted "${dl.chapter_title}"`);
     } catch (e) {
@@ -121,24 +127,64 @@
     }
   }
 
-  function handleReadDownloaded(dl) {
+  async function handleDeleteMangaDownloads(group) {
+    try {
+      for (const ch of group.chapters) {
+        if (ch.archive_path) {
+          await invoke('delete_downloaded_chapter', { archivePath: ch.archive_path });
+        } else {
+          await invoke('cancel_download', { chapterId: ch.chapter_id });
+        }
+      }
+      const removedIds = new Set(group.chapters.map(c => c.chapter_id));
+      downloadItems = downloadItems.filter(item => !removedIds.has(item.chapter_id));
+      await refreshDownloadsOnly();
+      notify(`Deleted all downloads for "${group.manga_title}"`);
+    } catch (e) {
+      notify('Failed to delete manga downloads: ' + e);
+    }
+  }
+
+  function toggleGroupCollapsed(key) {
+    if (collapsedGroups.has(key)) {
+      collapsedGroups.delete(key);
+    } else {
+      collapsedGroups.add(key);
+    }
+    collapsedGroups = new Set(collapsedGroups);
+  }
+
+  function extractChapterNum(dl) {
+    if (typeof dl.chapter_number === 'number' && !Number.isNaN(dl.chapter_number)) {
+      return dl.chapter_number;
+    }
+    const m = String(dl.chapter_title || '').match(/(\d+(?:\.\d+)?)/);
+    return m ? parseFloat(m[1]) : Number.MAX_SAFE_INTEGER;
+  }
+
+  function handleReadDownloaded(dl, group = null) {
     const manga = {
       id: dl.manga_id,
       title: dl.manga_title,
-      cover_url: dl.cover_url || null,
+      cover_url: group?.cover_url || dl.cover_url || null,
       source_id: dl.source_id,
       description: '',
       genres: [],
       is_manhwa: true,
     };
-    const chapter = {
-      id: dl.chapter_id,
-      manga_id: dl.manga_id,
-      title: dl.chapter_title,
-      source_id: dl.source_id,
+    const toChapterDto = (item) => ({
+      id: item.chapter_id,
+      manga_id: item.manga_id,
+      title: item.chapter_title,
+      number: item.chapter_number ?? extractChapterNum(item),
+      source_id: item.source_id,
       is_locked: false,
-    };
-    openReader(manga, chapter, 0, [chapter]);
+    });
+    const chapter = toChapterDto(dl);
+    const completedList = (group?.chapters || [dl])
+      .filter(c => c.status === 'Completed')
+      .map(toChapterDto);
+    openReader(manga, chapter, 0, completedList.length > 0 ? completedList : [chapter]);
   }
 
   async function handleToggleFavorite(manga) {
@@ -186,8 +232,7 @@
       m.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
       (m.author && m.author.toLowerCase().includes(searchQuery.toLowerCase()));
 
-    const prog = progressMap[m.id] || 0;
-    const isCompleted = m.status === 'COMPLETED' || prog >= 0.98;
+    const isCompleted = m.status === 'COMPLETED';
     if (activeFilter === 'READING') {
       return matchesSearch && !isCompleted;
     } else if (activeFilter === 'COMPLETED') {
@@ -207,11 +252,70 @@
     if (dlPollTimer) clearInterval(dlPollTimer);
   });
 
+  $: filteredFeedItems = feedItems.filter(item => {
+    if (!searchQuery) return true;
+    const q = searchQuery.toLowerCase();
+    return (
+      item.manga.title?.toLowerCase().includes(q) ||
+      item.chapter.title?.toLowerCase().includes(q) ||
+      item.manga.source_id?.toLowerCase().includes(q)
+    );
+  });
+
   $: filteredDownloads = downloadItems.filter(d =>
     !searchQuery ||
     d.manga_title.toLowerCase().includes(searchQuery.toLowerCase()) ||
     d.chapter_title.toLowerCase().includes(searchQuery.toLowerCase())
   );
+
+  $: filteredDownloadGroups = (() => {
+    const map = new Map();
+    for (const d of filteredDownloads) {
+      const key = `${d.source_id || 'LOCAL'}::${d.manga_id || d.manga_title}`;
+      let group = map.get(key);
+      if (!group) {
+        group = {
+          key,
+          manga_id: d.manga_id,
+          source_id: d.source_id,
+          manga_title: d.manga_title || 'Downloaded Title',
+          cover_url: d.cover_url || null,
+          chapters: [],
+          completedCount: 0,
+          activeCount: 0,
+          latestDownloadedAt: 0,
+        };
+        map.set(key, group);
+      }
+      if (!group.cover_url && d.cover_url) {
+        group.cover_url = d.cover_url;
+      }
+      if (d.status === 'Completed') {
+        group.completedCount += 1;
+      } else if (d.status === 'Downloading' || d.status === 'Queued') {
+        group.activeCount += 1;
+      }
+      if ((d.downloaded_at || 0) > group.latestDownloadedAt) {
+        group.latestDownloadedAt = d.downloaded_at || 0;
+      }
+      group.chapters.push(d);
+    }
+
+    const groups = Array.from(map.values());
+    for (const g of groups) {
+      g.chapters.sort((a, b) => {
+        const na = extractChapterNum(a);
+        const nb = extractChapterNum(b);
+        if (na !== nb) return na - nb;
+        return (a.downloaded_at || 0) - (b.downloaded_at || 0);
+      });
+    }
+    groups.sort((a, b) => {
+      if (a.activeCount !== b.activeCount) return b.activeCount - a.activeCount;
+      return b.latestDownloadedAt - a.latestDownloadedAt;
+    });
+    return groups;
+  })();
 </script>
 
 <div class="library-view">
@@ -232,7 +336,13 @@
           History
         {/if}
       </h1>
-      <span class="count-badge">{filteredMangas.length} titles</span>
+      <span class="count-badge">
+        {mode === 'downloads'
+          ? filteredDownloadGroups.length
+          : mode === 'feed'
+          ? filteredFeedItems.length
+          : filteredMangas.length} titles
+      </span>
     </div>
 
     <div class="header-right">
@@ -240,29 +350,31 @@
     </div>
   </header>
 
-  <div class="filter-bar">
-    <button 
-      class="chip" 
-      class:active={activeFilter === 'ALL'} 
-      on:click={() => activeFilter = 'ALL'}
-    >
-      All Titles
-    </button>
-    <button 
-      class="chip" 
-      class:active={activeFilter === 'READING'} 
-      on:click={() => activeFilter = 'READING'}
-    >
-      Reading
-    </button>
-    <button 
-      class="chip" 
-      class:active={activeFilter === 'COMPLETED'} 
-      on:click={() => activeFilter = 'COMPLETED'}
-    >
-      Completed
-    </button>
-  </div>
+  {#if mode === 'history' || mode === 'favorites'}
+    <div class="filter-bar">
+      <button 
+        class="chip" 
+        class:active={activeFilter === 'ALL'} 
+        on:click={() => activeFilter = 'ALL'}
+      >
+        All Titles
+      </button>
+      <button 
+        class="chip" 
+        class:active={activeFilter === 'READING'} 
+        on:click={() => activeFilter = 'READING'}
+      >
+        Reading
+      </button>
+      <button 
+        class="chip" 
+        class:active={activeFilter === 'COMPLETED'} 
+        on:click={() => activeFilter = 'COMPLETED'}
+      >
+        Completed
+      </button>
+    </div>
+  {/if}
 
   <div class="content-area">
     {#if loading}
@@ -271,26 +383,27 @@
         <p>Loading shelf...</p>
       </div>
     {:else if mode === 'feed'}
-      {#if feedItems.length === 0}
+      {#if filteredFeedItems.length === 0}
         <EmptyState
           title="No Updates in Feed"
-          description="Add manga to your Favourites to receive the newest chapter releases here."
+          description={searchQuery ? 'No matching updates in your feed.' : 'Add manga to your Favourites to receive the newest chapter releases here.'}
           actionLabel="Explore Sources"
           onAction={() => navigate('explore')}
         />
       {:else}
         <div class="feed-list">
-          {#each feedItems as item}
+          {#each filteredFeedItems as item}
+            {@const coverReferer = item.manga.url || (typeof item.manga.id === 'string' && /^https?:\/\//i.test(item.manga.id) ? item.manga.id : null)}
             <div 
               class="feed-item" 
               role="button"
               tabindex="0"
-              on:click={() => openReader(item.manga, item.chapter, 0)}
-              on:keydown={(e) => (e.key === 'Enter' || e.key === ' ') && openReader(item.manga, item.chapter, 0)}
+              on:click={() => openReader(item.manga, item.chapter, 0, item.chapters)}
+              on:keydown={(e) => (e.key === 'Enter' || e.key === ' ') && openReader(item.manga, item.chapter, 0, item.chapters)}
             >
               <div class="feed-thumb-wrap">
                 {#if item.manga.cover_url}
-                  <img src={mediaUrl(item.manga.cover_url, null, 'cover')} alt={item.manga.title} class="feed-thumb" />
+                  <img src={mediaUrl(item.manga.cover_url, coverReferer, 'cover')} alt={item.manga.title} class="feed-thumb" />
                 {:else}
                   <div class="feed-thumb-fallback"><BookOpen size={16} /></div>
                 {/if}
@@ -308,7 +421,7 @@
         </div>
       {/if}
     {:else if mode === 'downloads'}
-      {#if filteredDownloads.length === 0}
+      {#if filteredDownloadGroups.length === 0}
         <EmptyState
           title="No Downloads"
           description="Download chapters from any manga details page to read them offline."
@@ -316,59 +429,103 @@
           onAction={() => navigate('explore')}
         />
       {:else}
-        <div class="feed-list">
-          {#each filteredDownloads as dl (dl.chapter_id)}
-            <div class="feed-item">
-              <div class="feed-thumb-wrap">
-                {#if dl.cover_url}
-                  <img src={mediaUrl(dl.cover_url, null, 'cover')} alt={dl.manga_title} class="feed-thumb" />
-                {:else}
-                  <div class="feed-thumb-fallback"><BookOpen size={16} /></div>
-                {/if}
-              </div>
-              <div class="feed-info">
-                <span class="feed-manga-title">{dl.manga_title}</span>
-                <div class="feed-chapter-row">
-                  <span class="feed-ch-badge">{dl.chapter_title}</span>
-                  <span class="feed-source-tag">
-                    {dl.status}{#if dl.total_pages > 0} • {dl.downloaded_pages}/{dl.total_pages} pages{/if}
-                  </span>
-                </div>
-                {#if dl.status === 'Downloading' || dl.status === 'Queued'}
-                  <div class="dl-progress-track">
-                    <div class="dl-progress-fill" style="width: {Math.round(dl.progress * 100)}%"></div>
+        <div class="dl-groups-list">
+          {#each filteredDownloadGroups as group (group.key)}
+            {@const isCollapsed = collapsedGroups.has(group.key)}
+            <section class="dl-manga-card">
+              <div class="dl-manga-header">
+                <button
+                  type="button"
+                  class="dl-manga-toggle"
+                  on:click={() => toggleGroupCollapsed(group.key)}
+                  aria-expanded={!isCollapsed}
+                >
+                  <div class="dl-manga-cover-wrap">
+                    {#if group.cover_url}
+                      <img src={mediaUrl(group.cover_url, null, 'cover')} alt={group.manga_title} class="dl-manga-cover" />
+                    {:else}
+                      <div class="dl-cover-fallback"><BookOpen size={20} /></div>
+                    {/if}
                   </div>
-                {/if}
+                  <div class="dl-manga-meta">
+                    <h3 class="dl-manga-title">{group.manga_title}</h3>
+                    <div class="dl-manga-badges">
+                      <span class="feed-source-tag">{group.source_id.replace(/^[^:]+:/, '')}</span>
+                      <span class="dl-count-pill">
+                        {group.chapters.length} {group.chapters.length === 1 ? 'chapter' : 'chapters'}
+                      </span>
+                      {#if group.activeCount > 0}
+                        <span class="dl-active-pill">{group.activeCount} downloading</span>
+                      {/if}
+                    </div>
+                  </div>
+                  <span class="dl-chevron">
+                    {#if isCollapsed}
+                      <ChevronRight size={18} />
+                    {:else}
+                      <ChevronDown size={18} />
+                    {/if}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="dl-icon-btn danger"
+                  title="Delete all downloaded chapters for {group.manga_title}"
+                  aria-label="Delete all chapters for {group.manga_title}"
+                  on:click={() => handleDeleteMangaDownloads(group)}
+                >
+                  <Trash2 size={15} />
+                </button>
               </div>
-              <div class="dl-actions">
-                {#if dl.status === 'Completed'}
-                  <button class="feed-read-action" type="button" on:click={() => handleReadDownloaded(dl)}>
-                    Read Offline
-                  </button>
-                  {#if dl.archive_path}
-                    <button
-                      class="dl-icon-btn danger"
-                      type="button"
-                      title="Delete archive"
-                      aria-label="Delete {dl.chapter_title}"
-                      on:click={() => handleDeleteDownload(dl)}
-                    >
-                      <Trash2 size={15} />
-                    </button>
-                  {/if}
-                {:else if dl.status === 'Downloading' || dl.status === 'Queued'}
-                  <button
-                    class="dl-icon-btn danger"
-                    type="button"
-                    title="Cancel download"
-                    aria-label="Cancel {dl.chapter_title}"
-                    on:click={() => handleCancelDownload(dl.chapter_id)}
-                  >
-                    <X size={15} />
-                  </button>
-                {/if}
-              </div>
-            </div>
+
+              {#if !isCollapsed}
+                <div class="dl-chapters-list">
+                  {#each group.chapters as dl (dl.chapter_id)}
+                    <div class="dl-chapter-row">
+                      <div class="dl-chapter-info">
+                        <span class="dl-chapter-title">{dl.chapter_title}</span>
+                        <span class="dl-chapter-sub">
+                          {dl.status}{#if dl.total_pages > 0} • {dl.downloaded_pages}/{dl.total_pages} pages{/if}
+                        </span>
+                        {#if dl.status === 'Downloading' || dl.status === 'Queued'}
+                          <div class="dl-progress-track">
+                            <div class="dl-progress-fill" style="width: {Math.round(dl.progress * 100)}%"></div>
+                          </div>
+                        {/if}
+                      </div>
+                      <div class="dl-actions">
+                        {#if dl.status === 'Completed'}
+                          <button class="feed-read-action" type="button" on:click={() => handleReadDownloaded(dl, group)}>
+                            Read Offline
+                          </button>
+                          {#if dl.archive_path}
+                            <button
+                              class="dl-icon-btn danger"
+                              type="button"
+                              title="Delete chapter archive"
+                              aria-label="Delete {dl.chapter_title}"
+                              on:click={() => handleDeleteDownload(dl)}
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          {/if}
+                        {:else}
+                          <button
+                            class="dl-icon-btn danger"
+                            type="button"
+                            title={dl.status.startsWith('Failed') ? 'Dismiss failed download' : 'Cancel download'}
+                            aria-label="Remove {dl.chapter_title}"
+                            on:click={() => handleCancelDownload(dl.chapter_id)}
+                          >
+                            <X size={15} />
+                          </button>
+                        {/if}
+                      </div>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+            </section>
           {/each}
         </div>
       {/if}
@@ -668,5 +825,156 @@
   .dl-icon-btn.danger:hover {
     background: rgba(239, 68, 68, 0.2);
     color: #ef4444;
+  }
+
+  .dl-groups-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--z-space-4);
+    width: 100%;
+    max-width: 880px;
+    padding: var(--z-space-2) 0 var(--z-space-8);
+  }
+
+  .dl-manga-card {
+    background: var(--z-surface);
+    border: 1px solid var(--z-border);
+    border-radius: var(--z-radius-lg);
+    overflow: hidden;
+  }
+
+  .dl-manga-header {
+    display: flex;
+    align-items: center;
+    gap: var(--z-space-3);
+    padding: 12px 16px;
+    background: var(--z-surface-raised);
+  }
+
+  .dl-manga-toggle {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: var(--z-space-4);
+    text-align: left;
+  }
+
+  .dl-manga-cover-wrap {
+    width: 54px;
+    height: 76px;
+    border-radius: var(--z-radius-sm);
+    overflow: hidden;
+    background: var(--z-surface);
+    border: 1px solid var(--z-border);
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .dl-manga-cover {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .dl-cover-fallback {
+    color: var(--z-text-muted);
+  }
+
+  .dl-manga-meta {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .dl-manga-title {
+    font-size: var(--z-text-base);
+    font-weight: 700;
+    color: var(--z-text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .dl-manga-badges {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .dl-count-pill {
+    font-size: var(--z-text-xs);
+    font-weight: 600;
+    color: var(--z-accent);
+    background: var(--z-accent-muted);
+    padding: 2px 9px;
+    border-radius: 9999px;
+  }
+
+  .dl-active-pill {
+    font-size: var(--z-text-xs);
+    font-weight: 600;
+    color: #f59e0b;
+    background: rgba(245, 158, 11, 0.14);
+    padding: 2px 9px;
+    border-radius: 9999px;
+  }
+
+  .dl-chevron {
+    color: var(--z-text-muted);
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+
+  .dl-chapters-list {
+    display: flex;
+    flex-direction: column;
+    border-top: 1px solid var(--z-border);
+  }
+
+  .dl-chapter-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--z-space-3);
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--z-border);
+    transition: background var(--z-duration-fast) var(--z-ease-out);
+  }
+
+  .dl-chapter-row:last-child {
+    border-bottom: none;
+  }
+
+  .dl-chapter-row:hover {
+    background: rgba(255, 255, 255, 0.02);
+  }
+
+  .dl-chapter-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .dl-chapter-title {
+    font-size: var(--z-text-sm);
+    font-weight: 600;
+    color: var(--z-text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .dl-chapter-sub {
+    font-size: var(--z-text-xs);
+    color: var(--z-text-muted);
   }
 </style>
