@@ -63,12 +63,12 @@
       </div>
       <h1 class="app-title">ZibraX</h1>
       <div class="version-badges">
-        <span class="v-pill">v2.3.0 Desktop</span>
+        <span class="v-pill">v2.3.1 Desktop</span>
         <span class="v-pill rust">Rust Engine & Svelte 5</span>
         <span class="v-pill">Zero JVM</span>
       </div>
       <p class="app-tagline">
-        The high-performance, native comic and manga reader with zero Kotlin/JVM overhead, ultra-responsive reading layouts, and 1,190+ sources.
+        The high-performance, native comic and manga reader with zero Kotlin/JVM overhead, ultra-responsive reading layouts, and 900+ native sources.
       </p>
     </div>
 
@@ -111,7 +111,7 @@
       <div class="spec-item">
         <Heart size={16} class="spec-icon" />
         <span class="spec-label">Project Family</span>
-        <span class="spec-val">ZERAVRIX Ecosystem → ZibraX 2.3.0 Edition</span>
+        <span class="spec-val">ZERAVRIX Ecosystem → ZibraX 2.3.1 Edition</span>
       </div>
     </div>
   </div>

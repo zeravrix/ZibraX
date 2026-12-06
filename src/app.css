@@ -35,6 +35,7 @@
 
   /* Primary Accent Defaults (Zibrax Blue) */
   --z-accent: #4285f4;
+  --z-accent-fg: #ffffff;
   --z-accent-muted: rgba(66, 133, 244, 0.16);
   --z-accent-glow: rgba(66, 133, 244, 0.35);
 

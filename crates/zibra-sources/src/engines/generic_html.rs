@@ -1,6 +1,6 @@
 use crate::extractor::{
-    extract_best_image_url, extract_chapter_pages, fetch_html_resilient, is_host_unavailable, parse_chapter_number,
-    resolve_url,
+    extract_best_image_url, extract_chapter_pages, extract_element_upload_date,
+    fetch_html_resilient, is_host_unavailable, parse_chapter_number, resolve_url,
 };
 use crate::{MangaPageResult, Source};
 use async_trait::async_trait;
@@ -21,6 +21,8 @@ static DETAIL_DESC_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".descript
 static DETAIL_IMG_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".summary_image img, .thumb img, .info-image img, .manga-thumb img, .cover img, .poster img").unwrap());
 static DETAIL_GENRE_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".genres-content a, .mgen a, a[href*='genre'], .genre a").unwrap());
 static CH_LINK_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".chapter-item a, .wp-manga-chapter a, .listing-chapters_wrap a, #chapterlist li a, .eplister ul li a, .row-content-chapter a, .chapter-list a, #nt_listchapter a, .list-chapter a, ul.chapters a, .list-chapters a, .list .element .title a, a.chapter-name, a[href*='/chapter'], a[href*='/episode'], a[href*='/chapitre'], a[href*='/ch-'], a[href*='/read/']").unwrap());
+static CH_DATE_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("span.chapter-release-date, .chapterdate, time, .chapter-time, span.date, .date, .published").unwrap());
+static NEXT_PAGE_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("a[rel='next'], .pagination a.next, a.next.page-numbers, .wp-pagenavi a.nextpostslink").unwrap());
 
 pub struct GenericHtmlEngine {
     id: String,
@@ -158,7 +160,7 @@ impl GenericHtmlEngine {
         Some(manga)
     }
 
-    async fn fetch_list_page(&self, page: u32, query: Option<&str>, latest: bool) -> anyhow::Result<MangaPageResult> {
+    fn list_candidates(&self, page: u32, query: Option<&str>, latest: bool) -> Vec<String> {
         let p = page.max(1);
         let mut candidates = Vec::new();
         if let Some(q) = query.filter(|s| !s.trim().is_empty()) {
@@ -173,65 +175,95 @@ impl GenericHtmlEngine {
             if p <= 1 {
                 candidates.push(format!("{}/search/story/{}", self.base_url, enc));
             }
+            return candidates;
+        }
+
+        let (order_val, m_order_val) = if latest {
+            ("update", "latest")
         } else {
-            if let Some(ref lp) = self.list_path {
-                if p <= 1 {
-                    candidates.push(format!("{}/{}/", self.base_url, lp));
-                    candidates.push(format!("{}/{}", self.base_url, lp));
-                } else {
-                    candidates.push(format!("{}/{}/page/{}/", self.base_url, lp, p));
-                    candidates.push(format!("{}/{}/{}?page={}", self.base_url, lp, "", p).replace("/?", "?"));
-                    candidates.push(format!("{}/{}?page={}", self.base_url, lp, p));
-                }
-            }
-            if latest {
-                if p <= 1 {
-                    candidates.extend([
-                        format!("{}/manga/?order=update", self.base_url),
-                        format!("{}/latest-manga", self.base_url),
-                        format!("{}/latest/", self.base_url),
-                        format!("{}/directory/", self.base_url),
-                        format!("{}/comics/", self.base_url),
-                        format!("{}/manga/", self.base_url),
-                        format!("{}/manga-list", self.base_url),
-                        self.base_url.clone(),
-                    ]);
-                } else {
-                    candidates.extend([
-                        format!("{}/manga/?page={}&order=update", self.base_url, p),
-                        format!("{}/manga/page/{}/?m_orderby=latest", self.base_url, p),
-                        format!("{}/latest-manga?page={}", self.base_url, p),
-                        format!("{}/latest/{}/", self.base_url, p),
-                        format!("{}/directory/{}/", self.base_url, p),
-                        format!("{}/manga-list?page={}", self.base_url, p),
-                        format!("{}/comics/page/{}/", self.base_url, p),
-                        format!("{}/page/{}/", self.base_url, p),
-                    ]);
-                }
-            } else if p <= 1 {
+            ("popular", "views")
+        };
+
+        if let Some(ref lp) = self.list_path {
+            if p <= 1 {
                 candidates.extend([
-                    format!("{}/manga/?order=popular", self.base_url),
-                    format!("{}/popular-manga", self.base_url),
-                    format!("{}/directory/", self.base_url),
-                    format!("{}/comics/", self.base_url),
-                    format!("{}/manga/", self.base_url),
-                    format!("{}/series/", self.base_url),
-                    format!("{}/manga-list", self.base_url),
+                    format!("{}/{}/?order={}", self.base_url, lp, order_val),
+                    format!("{}/{}/?m_orderby={}", self.base_url, lp, m_order_val),
+                ]);
+            } else {
+                candidates.extend([
+                    format!("{}/{}/?page={}&order={}", self.base_url, lp, p, order_val),
+                    format!("{}/{}/page/{}/?m_orderby={}", self.base_url, lp, p, m_order_val),
+                ]);
+            }
+        }
+
+        if latest {
+            if p <= 1 {
+                candidates.extend([
+                    format!("{}/manga/?order=update", self.base_url),
+                    format!("{}/manga/?m_orderby=latest", self.base_url),
+                    format!("{}/latest-manga", self.base_url),
+                    format!("{}/latest/", self.base_url),
                     self.base_url.clone(),
                 ]);
             } else {
                 candidates.extend([
-                    format!("{}/manga/?page={}&order=popular", self.base_url, p),
-                    format!("{}/manga/page/{}/?m_orderby=views", self.base_url, p),
-                    format!("{}/popular-manga?page={}", self.base_url, p),
-                    format!("{}/directory/{}/", self.base_url, p),
-                    format!("{}/manga-list?page={}", self.base_url, p),
-                    format!("{}/comics/page/{}/", self.base_url, p),
-                    format!("{}/series/?page={}", self.base_url, p),
+                    format!("{}/manga/?page={}&order=update", self.base_url, p),
+                    format!("{}/manga/page/{}/?m_orderby=latest", self.base_url, p),
+                    format!("{}/latest-manga?page={}", self.base_url, p),
+                    format!("{}/latest/{}/", self.base_url, p),
                     format!("{}/page/{}/", self.base_url, p),
                 ]);
             }
+        } else if p <= 1 {
+            candidates.extend([
+                format!("{}/manga/?order=popular", self.base_url),
+                format!("{}/manga/?m_orderby=views", self.base_url),
+                format!("{}/popular-manga", self.base_url),
+            ]);
+        } else {
+            candidates.extend([
+                format!("{}/manga/?page={}&order=popular", self.base_url, p),
+                format!("{}/manga/page/{}/?m_orderby=views", self.base_url, p),
+                format!("{}/popular-manga?page={}", self.base_url, p),
+            ]);
         }
+
+        // Unsorted base paths strictly last, only after explicit sort queries fail.
+        if let Some(ref lp) = self.list_path {
+            if p <= 1 {
+                candidates.push(format!("{}/{}/", self.base_url, lp));
+                candidates.push(format!("{}/{}", self.base_url, lp));
+            } else {
+                candidates.push(format!("{}/{}/page/{}/", self.base_url, lp, p));
+                candidates.push(format!("{}/{}?page={}", self.base_url, lp, p));
+            }
+        }
+        if p <= 1 {
+            candidates.extend([
+                format!("{}/comics/", self.base_url),
+                format!("{}/manga/", self.base_url),
+                format!("{}/series/", self.base_url),
+                format!("{}/directory/", self.base_url),
+                format!("{}/manga-list", self.base_url),
+                self.base_url.clone(),
+            ]);
+        } else {
+            candidates.extend([
+                format!("{}/directory/{}/", self.base_url, p),
+                format!("{}/manga-list?page={}", self.base_url, p),
+                format!("{}/comics/page/{}/", self.base_url, p),
+                format!("{}/series/?page={}", self.base_url, p),
+                format!("{}/page/{}/", self.base_url, p),
+            ]);
+        }
+        candidates
+    }
+
+    async fn fetch_list_page(&self, page: u32, query: Option<&str>, latest: bool) -> anyhow::Result<MangaPageResult> {
+        let p = page.max(1);
+        let candidates = self.list_candidates(p, query, latest);
 
         let card_sel = &*LIST_CARD_SEL;
         let link_sel = &*LIST_LINK_SEL;
@@ -353,26 +385,53 @@ impl Source for GenericHtmlEngine {
     }
 
     async fn chapters(&self, manga: &Manga) -> anyhow::Result<Vec<Chapter>> {
-        let html = self.fetch_html(&manga.id).await?;
-        let doc = Html::parse_document(&html);
-        let ch_sel = &*CH_LINK_SEL;
-
         let mut list = Vec::new();
         let mut seen = HashSet::new();
-        for link in doc.select(&ch_sel) {
-            let Some(href) = link.value().attr("href") else { continue };
-            let Some(full_url) = resolve_url(&manga.id, href) else { continue };
-            if full_url == manga.id || !seen.insert(full_url.clone()) {
-                continue;
+        let mut visited_pages = HashSet::new();
+        let mut next_url = Some(manga.id.clone());
+
+        for page_idx in 0..100 {
+            let Some(page_url) = next_url.take() else { break };
+            if !visited_pages.insert(page_url.clone()) {
+                break;
             }
-            let title = link.text().collect::<String>().trim().to_string();
-            let label = if title.is_empty() {
-                full_url.trim_end_matches('/').rsplit('/').next().unwrap_or("Chapter").to_string()
-            } else {
-                title
+            let html = match self.fetch_html(&page_url).await {
+                Ok(h) => h,
+                Err(e) if page_idx == 0 => return Err(e),
+                Err(_) => break,
             };
-            let num = parse_chapter_number(&label);
-            list.push(Chapter::new(full_url, manga.id.clone(), label, num, &self.id));
+            let doc = Html::parse_document(&html);
+            let ch_sel = &*CH_LINK_SEL;
+            let mut added = 0usize;
+
+            for link in doc.select(&ch_sel) {
+                let Some(href) = link.value().attr("href") else { continue };
+                let Some(full_url) = resolve_url(&page_url, href) else { continue };
+                if full_url == manga.id || !seen.insert(full_url.clone()) {
+                    continue;
+                }
+                let title = link.text().collect::<String>().trim().to_string();
+                let label = if title.is_empty() {
+                    full_url.trim_end_matches('/').rsplit('/').next().unwrap_or("Chapter").to_string()
+                } else {
+                    title
+                };
+                let num = parse_chapter_number(&label);
+                let mut ch = Chapter::new(full_url, manga.id.clone(), label, num, &self.id);
+                ch.upload_date = extract_element_upload_date(link, &CH_DATE_SEL);
+                list.push(ch);
+                added += 1;
+            }
+
+            if added == 0 {
+                break;
+            }
+            next_url = doc
+                .select(&NEXT_PAGE_SEL)
+                .next()
+                .and_then(|a| a.value().attr("href"))
+                .and_then(|href| resolve_url(&page_url, href))
+                .filter(|u| !visited_pages.contains(u));
         }
         Ok(list)
     }
@@ -387,5 +446,22 @@ impl Source for GenericHtmlEngine {
             ".reading-content img, .page-break img, #readerarea img, .container-chapter-reader img, .vung-doc img, .chapter-image img, .reader-page img",
             &headers,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_candidates_respect_latest_and_popular_with_list_path() {
+        let e = GenericHtmlEngine::new("T", "T", "https://x.test", "en", 1, vec![], reqwest::Client::new())
+            .with_list_path("comics");
+        let latest = e.list_candidates(1, None, true);
+        let popular = e.list_candidates(1, None, false);
+        assert_eq!(latest[0], "https://x.test/comics/?order=update");
+        assert_eq!(popular[0], "https://x.test/comics/?order=popular");
+        let unsorted = latest.iter().position(|u| u == "https://x.test/comics/").unwrap();
+        assert!(unsorted > 2);
     }
 }

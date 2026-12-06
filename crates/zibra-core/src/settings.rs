@@ -153,6 +153,8 @@ pub struct AppSettings {
     pub pinned_source_ids: HashSet<String>,
     pub custom_source_domains: HashMap<String, String>,
     pub custom_source_cookies: HashMap<String, String>,
+    #[serde(default)]
+    pub custom_source_user_agents: HashMap<String, String>,
     pub komga_server_url: String,
     pub komga_api_key: String,
     pub kavita_server_url: String,
@@ -196,6 +198,7 @@ impl Default for AppSettings {
             pinned_source_ids: default_pinned_source_ids(),
             custom_source_domains: HashMap::new(),
             custom_source_cookies: HashMap::new(),
+            custom_source_user_agents: HashMap::new(),
             komga_server_url: String::new(),
             komga_api_key: String::new(),
             kavita_server_url: String::new(),

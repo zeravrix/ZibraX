@@ -675,7 +675,7 @@
             <img src="/logo.png" alt="ZibraX" class="settings-logo-img" />
             <div>
               <h2 class="card-title">ZibraX Desktop</h2>
-              <p class="card-subtitle">v2.3.0 • Rust Engine & Svelte 5</p>
+              <p class="card-subtitle">v2.3.1 • Rust Engine & Svelte 5</p>
             </div>
           </div>
           <button class="about-action-btn" on:click={() => navigate('about')}>
@@ -863,6 +863,7 @@
     width: 12px;
     height: 12px;
     border-radius: 50%;
+    border: 1px solid var(--z-border-hover);
     flex-shrink: 0;
   }
 
@@ -1047,7 +1048,7 @@
     transform: translate(-50%, -50%);
     width: 14px;
     height: 14px;
-    background: #ffffff;
+    background: var(--z-surface);
     border: 2px solid var(--z-accent);
     border-radius: 50%;
     box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
@@ -1099,9 +1100,13 @@
     left: 2px;
     width: 16px;
     height: 16px;
-    background: #ffffff;
+    background: var(--z-text-muted);
     border-radius: 50%;
     transition: transform 0.2s ease;
+  }
+
+  .switch-control.checked .switch-dot {
+    background: var(--z-accent-fg, #ffffff);
   }
 
   .switch-control.checked .switch-dot {

@@ -1,7 +1,9 @@
 <script>
+  import { onDestroy } from 'svelte';
   import CoverCard from './CoverCard.svelte';
   import EmptyState from './EmptyState.svelte';
   import { openManga, navigate } from '../stores/app.svelte.js';
+  import { computeCoverGridColumns } from '../utils/readerNav.js';
 
   export let mangas = [];
   export let progressMap = {};
@@ -12,6 +14,41 @@
   export let emptyMessage = "No titles found";
   export let emptyActionLabel = "Explore Manga";
   export let onEmptyAction = () => navigate('explore');
+
+  let gridEl = null;
+  let gridCols = 0;
+  let gridObserver = null;
+
+  function updateGridCols(el) {
+    if (!el) return;
+    const style = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
+    const gap = parseFloat(style?.columnGap || style?.gap) || 20;
+    const width = el.clientWidth;
+    if (width > 0) {
+      gridCols = computeCoverGridColumns(width, gridCols, {
+        maxCardWidth: 190,
+        minRatio: 0.6,
+        gap,
+      });
+    }
+  }
+
+  $: if (gridEl) {
+    gridObserver?.disconnect();
+    updateGridCols(gridEl);
+    if (typeof ResizeObserver !== 'undefined') {
+      gridObserver = new ResizeObserver(() => updateGridCols(gridEl));
+      gridObserver.observe(gridEl);
+    }
+  } else {
+    gridObserver?.disconnect();
+    gridObserver = null;
+  }
+
+  onDestroy(() => {
+    gridObserver?.disconnect();
+    gridObserver = null;
+  });
 </script>
 
 {#if mangas.length === 0}
@@ -22,7 +59,11 @@
     onAction={onEmptyAction}
   />
 {:else}
-  <div class="cover-grid">
+  <div
+    class="cover-grid"
+    bind:this={gridEl}
+    style={gridCols > 0 ? `grid-template-columns: repeat(${gridCols}, minmax(0, 1fr));` : undefined}
+  >
     {#each mangas as manga (manga.id)}
       <CoverCard
         {manga}
@@ -40,8 +81,7 @@
 <style>
   .cover-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(145px, 185px));
-    justify-content: start;
+    grid-template-columns: repeat(auto-fill, minmax(114px, 1fr));
     gap: var(--z-space-5);
     padding: var(--z-space-4) 0;
     width: 100%;
@@ -54,7 +94,6 @@
 
   @media (min-width: 1400px) {
     .cover-grid {
-      grid-template-columns: repeat(auto-fill, minmax(155px, 195px));
       gap: var(--z-space-6);
     }
   }

@@ -11,6 +11,12 @@ import {
   computeDoubleNavStep,
   computeSinglePageSize,
   computeDoubleSpreadSizes,
+  computeCoverGridColumns,
+  formatFeedDateGroup,
+  groupFeedItemsByDate,
+  computeMangaProgressRatio,
+  computeVirtualWindow,
+  findChapterJumpIndex,
 } from './readerNav.js';
 
 test('navigation history pops sequentially without ping-ponging', () => {
@@ -170,4 +176,94 @@ test('single and double page scalers fill available screen proportionally', () =
   );
   assert.deepEqual(narrow.p1, { width: 600, height: 720 });
   assert.deepEqual(narrow.p2, { width: 600, height: 720 });
+});
+
+test('cover grid shrinks card width down to 60% before dropping columns', () => {
+  // Desktop 1108px starts at 6 columns (~168px each)
+  let cols = computeCoverGridColumns(1108, 0, { maxCardWidth: 190, minRatio: 0.6, gap: 20 });
+  assert.equal(cols, 6);
+
+  // Side resize narrower keeps 6 columns all the way down to 60% (114px * 6 + 100 = 784px)
+  cols = computeCoverGridColumns(900, cols, { maxCardWidth: 190, minRatio: 0.6, gap: 20 });
+  assert.equal(cols, 6);
+  cols = computeCoverGridColumns(784, cols, { maxCardWidth: 190, minRatio: 0.6, gap: 20 });
+  assert.equal(cols, 6);
+
+  // Only once card width would drop below 60% (<114px) does it drop to 5 columns
+  cols = computeCoverGridColumns(770, cols, { maxCardWidth: 190, minRatio: 0.6, gap: 20 });
+  assert.equal(cols, 5);
+
+  // Expanding adds a column cleanly once cards would exceed 190px
+  cols = computeCoverGridColumns(1050, cols, { maxCardWidth: 190, minRatio: 0.6, gap: 20 });
+  assert.equal(cols, 6);
+});
+
+test('feed groups items by Today, Yesterday, and dd.mm newest-first', () => {
+  const now = new Date(2026, 11, 6, 15, 30, 0).getTime(); // Dec 6, 2026
+  const todayTs = new Date(2026, 11, 6, 9, 0, 0).getTime();
+  const yestTs = new Date(2026, 11, 5, 18, 0, 0).getTime();
+  const dec01Ts = new Date(2026, 11, 1, 12, 0, 0).getTime();
+
+  assert.equal(formatFeedDateGroup(todayTs, now), 'Today');
+  assert.equal(formatFeedDateGroup(yestTs, now), 'Yesterday');
+  assert.equal(formatFeedDateGroup(dec01Ts, now), '01.12');
+  assert.equal(formatFeedDateGroup(null, now), 'Unknown');
+
+  const sections = groupFeedItemsByDate(
+    [
+      { manga: { id: 'old' }, chapter: { upload_date: dec01Ts }, cachedAt: now },
+      { manga: { id: 'none' }, chapter: { upload_date: null }, cachedAt: now },
+      { manga: { id: 'today' }, chapter: { upload_date: todayTs }, cachedAt: now - 1000 },
+      { manga: { id: 'yest' }, chapter: { upload_date: yestTs }, cachedAt: now },
+    ],
+    now
+  );
+
+  assert.deepEqual(
+    sections.map((s) => [s.label, s.items.map((i) => i.manga.id)]),
+    [
+      ['Today', ['today']],
+      ['Yesterday', ['yest']],
+      ['01.12', ['old']],
+      ['Unknown', ['none']],
+    ]
+  );
+});
+
+test('manga progress drops from 100% when new unread chapters appear', () => {
+  // 100/100 completed => 1.0 (100%)
+  assert.equal(
+    computeMangaProgressRatio({
+      cached_chapter_count: 100,
+      read_chapters: 100,
+      page_index: 19,
+      total_pages: 20,
+    }),
+    1
+  );
+
+  // Chapter 101 arrives => 100/101 => capped at 0.99 (99%, never falsely 100%)
+  const updated = computeMangaProgressRatio({
+    cached_chapter_count: 101,
+    read_chapters: 100,
+    page_index: 19,
+    total_pages: 20,
+  });
+  assert.equal(Math.round(updated * 100), 99);
+});
+
+test('virtual window and jump finder handle 5,000+ chapters cleanly', () => {
+  const chapters = Array.from({ length: 5500 }, (_, i) => ({
+    id: `ch-${5500 - i}`,
+    title: `Chapter ${5500 - i}`,
+    number: 5500 - i,
+  }));
+
+  const win = computeVirtualWindow(chapters.length, 56 * 2400, 720, 56, 8);
+  assert.equal(win.totalHeight, 5500 * 56);
+  assert.ok(win.startIndex <= 2400 && win.endIndex > 2410);
+  assert.ok(win.endIndex - win.startIndex < 40);
+
+  assert.equal(findChapterJumpIndex(chapters, '3421'), 5500 - 3421);
+  assert.equal(findChapterJumpIndex(chapters, 'Chapter 12'), 5500 - 12);
 });

@@ -1395,7 +1395,7 @@
 
   .hud-btn.active {
     background: var(--z-accent);
-    color: #ffffff;
+    color: var(--z-accent-fg, #ffffff);
   }
 
   .hud-titles {
@@ -1698,7 +1698,7 @@
     gap: 6px;
     padding: 8px 18px;
     background: var(--z-accent);
-    color: #ffffff;
+    color: var(--z-accent-fg, #ffffff);
     font-size: var(--z-text-xs);
     font-weight: 600;
     border-radius: var(--z-radius-full);
@@ -1896,7 +1896,7 @@
 
   .seg-item.active {
     background: var(--z-accent);
-    color: #ffffff;
+    color: var(--z-accent-fg, #ffffff);
     font-weight: 600;
   }
 
@@ -1955,7 +1955,7 @@
     transform: translate(-50%, -50%);
     width: 14px;
     height: 14px;
-    background: #ffffff;
+    background: var(--z-surface);
     border: 2px solid var(--z-accent);
     border-radius: 50%;
     box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
@@ -1991,12 +1991,13 @@
     left: 2px;
     width: 14px;
     height: 14px;
-    background: #ffffff;
+    background: var(--z-text-muted);
     border-radius: 50%;
     transition: transform 0.2s ease;
   }
 
   .switch-btn.checked .switch-ball {
+    background: var(--z-accent-fg, #ffffff);
     transform: translateX(16px);
   }
 

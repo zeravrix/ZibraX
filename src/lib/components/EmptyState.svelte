@@ -94,7 +94,7 @@
     gap: 8px;
     padding: 10px 22px;
     background: var(--z-accent);
-    color: #ffffff;
+    color: var(--z-accent-fg, #ffffff);
     font-size: var(--z-text-sm);
     font-weight: 600;
     border-radius: var(--z-radius-full);

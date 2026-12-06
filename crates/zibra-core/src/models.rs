@@ -251,3 +251,28 @@ pub struct DownloadedChapter {
     pub downloaded_at: i64,
     pub archive_path: Option<PathBuf>,
 }
+
+/// Lightweight on-disk Feed metadata entry cached up to 30 days (no chapter pages stored).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FeedCacheEntry {
+    pub manga_id: String,
+    pub source_id: String,
+    pub manga_title: String,
+    pub cover_url: Option<String>,
+    pub manga_url: Option<String>,
+    pub chapter_id: String,
+    pub chapter_title: String,
+    pub chapter_number: Option<f32>,
+    pub upload_date: Option<i64>,
+    pub chapter_url: Option<String>,
+    pub cached_at: i64,
+}
+
+/// Aggregated per-manga progress used to keep UI percentages reactive to new chapters.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MangaProgressSummary {
+    pub cached_chapter_count: Option<u32>,
+    pub read_chapters: usize,
+    pub page_index: usize,
+    pub total_pages: Option<usize>,
+}

@@ -153,6 +153,7 @@
 <style>
   .card-container {
     width: 100%;
+    min-width: 0;
     position: relative;
   }
 

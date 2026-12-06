@@ -1,6 +1,6 @@
 use crate::extractor::{
-    extract_best_image_url, extract_chapter_pages, fetch_html_resilient, parse_chapter_number,
-    resolve_url,
+    extract_best_image_url, extract_chapter_pages, extract_element_upload_date,
+    fetch_html_resilient, parse_chapter_number, resolve_url,
 };
 use crate::{MangaPageResult, Source};
 use async_trait::async_trait;
@@ -16,6 +16,7 @@ static DETAIL_TITLE_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("div.auth
 static DETAIL_DESC_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("div.review-content").unwrap());
 static DETAIL_IMG_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("div.text-right img, .poster img, .series-thumb img").unwrap());
 static CH_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("div.chapter-card, .eplister ul li").unwrap());
+static CH_DATE_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("span.chapter-release-date, .chapterdate, time, span.date, .tx-date, .epl-date, small").unwrap());
 
 pub struct TeamXSource {
     client: reqwest::Client,
@@ -69,6 +70,40 @@ impl TeamXSource {
             list.push(m);
         }
         list
+    }
+
+    fn parse_chapters_doc(
+        &self,
+        html: &str,
+        manga_id: &str,
+        seen: &mut HashSet<String>,
+        list: &mut Vec<Chapter>,
+    ) -> usize {
+        let doc = Html::parse_document(html);
+        let ch_sel = &*CH_SEL;
+        let a_sel = &*A_SEL;
+        let mut added = 0usize;
+
+        for el in doc.select(&ch_sel) {
+            let Some(a) = el.select(&a_sel).next() else { continue };
+            let Some(href) = a.value().attr("href") else { continue };
+            let Some(full_url) = resolve_url(manga_id, href) else { continue };
+            if !seen.insert(full_url.clone()) {
+                continue;
+            }
+            let num_attr = el.value().attr("data-number").unwrap_or("");
+            let title = if !num_attr.is_empty() {
+                format!("الفصل {}", num_attr)
+            } else {
+                a.text().collect::<String>().trim().to_string()
+            };
+            let num = num_attr.parse::<f32>().ok().or_else(|| parse_chapter_number(&title));
+            let mut ch = Chapter::new(full_url, manga_id.to_string(), title, num, "TEAMX");
+            ch.upload_date = extract_element_upload_date(a, &CH_DATE_SEL);
+            list.push(ch);
+            added += 1;
+        }
+        added
     }
 }
 
@@ -149,28 +184,26 @@ impl Source for TeamXSource {
     }
 
     async fn chapters(&self, manga: &Manga) -> anyhow::Result<Vec<Chapter>> {
-        let html = self.fetch_html(&manga.id).await?;
-        let doc = Html::parse_document(&html);
-        let ch_sel = &*CH_SEL;
-        let a_sel = &*A_SEL;
-
         let mut list = Vec::new();
         let mut seen = HashSet::new();
-        for el in doc.select(&ch_sel) {
-            let Some(a) = el.select(&a_sel).next() else { continue };
-            let Some(href) = a.value().attr("href") else { continue };
-            let Some(full_url) = resolve_url(&manga.id, href) else { continue };
-            if !seen.insert(full_url.clone()) {
-                continue;
-            }
-            let num_attr = el.value().attr("data-number").unwrap_or("");
-            let title = if !num_attr.is_empty() {
-                format!("الفصل {}", num_attr)
+        let base_manga = manga.id.trim_end_matches('/');
+
+        for page in 1u32..=200 {
+            let url = if page == 1 {
+                manga.id.clone()
+            } else if base_manga.contains('?') {
+                format!("{}&page={}", base_manga, page)
             } else {
-                a.text().collect::<String>().trim().to_string()
+                format!("{}?page={}", base_manga, page)
             };
-            let num = num_attr.parse::<f32>().ok().or_else(|| parse_chapter_number(&title));
-            list.push(Chapter::new(full_url, manga.id.clone(), title, num, "TEAMX"));
+            let html = match self.fetch_html(&url).await {
+                Ok(h) => h,
+                Err(e) if page == 1 => return Err(e),
+                Err(_) => break,
+            };
+            if self.parse_chapters_doc(&html, &manga.id, &mut seen, &mut list) == 0 {
+                break;
+            }
         }
         Ok(list)
     }

@@ -1,3 +1,4 @@
+use crate::extractor::parse_upload_date;
 use crate::{MangaPageResult, Source};
 use async_trait::async_trait;
 use serde_json::Value;
@@ -189,13 +190,21 @@ impl Source for AzoraSource {
                 .map(|v| v.to_string().trim_matches('"').to_string())
                 .unwrap_or_else(|| "0".to_string());
             let full_id = format!("{}/series/{}/{}#{}", self.base_url, slug, ch_slug, ch_id);
-            list.push(Chapter::new(
+            let mut ch = Chapter::new(
                 full_id,
                 manga.id.clone(),
                 format!("Chapter {}", num_str),
                 num_str.parse::<f32>().ok(),
                 "AZORA",
-            ));
+            );
+            ch.upload_date = raw
+                .get("created_at")
+                .or_else(|| raw.get("createdAt"))
+                .or_else(|| raw.get("published_at"))
+                .or_else(|| raw.get("updated_at"))
+                .and_then(|v| v.as_str())
+                .and_then(parse_upload_date);
+            list.push(ch);
         }
         Ok(list)
     }

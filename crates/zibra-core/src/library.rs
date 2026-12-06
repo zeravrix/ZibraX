@@ -1,4 +1,4 @@
-use crate::models::{Manga, ReadingProgress};
+use crate::models::{FeedCacheEntry, Manga, MangaProgressSummary, ReadingProgress};
 use chrono::Utc;
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -6,6 +6,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+const FEED_CACHE_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
 #[derive(Clone)]
 pub struct LibraryStore {
@@ -92,10 +94,25 @@ impl LibraryStore {
                  PRIMARY KEY (manga_id, chapter_id)
              );
 
+             CREATE TABLE IF NOT EXISTS feed_cache (
+                 manga_id TEXT PRIMARY KEY,
+                 source_id TEXT NOT NULL,
+                 manga_title TEXT NOT NULL,
+                 cover_url TEXT,
+                 manga_url TEXT,
+                 chapter_id TEXT NOT NULL,
+                 chapter_title TEXT NOT NULL,
+                 chapter_number REAL,
+                 upload_date INTEGER,
+                 chapter_url TEXT,
+                 cached_at INTEGER NOT NULL
+             );
+
              CREATE INDEX IF NOT EXISTS idx_history_last_accessed ON history_manga(last_accessed DESC);
              CREATE INDEX IF NOT EXISTS idx_library_added_at ON library_manga(added_at DESC);
              CREATE INDEX IF NOT EXISTS idx_reading_progress_manga ON reading_progress(manga_id);
-             CREATE INDEX IF NOT EXISTS idx_chapter_progress_manga ON chapter_progress(manga_id);",
+             CREATE INDEX IF NOT EXISTS idx_chapter_progress_manga ON chapter_progress(manga_id);
+             CREATE INDEX IF NOT EXISTS idx_feed_cache_upload ON feed_cache(COALESCE(upload_date, cached_at) DESC);",
         )?;
 
         // Idempotent migration for existing databases created before total_pages existed
@@ -606,5 +623,176 @@ impl LibraryStore {
             chapter_number,
             updated_at,
         })
+    }
+
+    pub fn prune_feed_cache_before(&self, cutoff_ms: i64) -> usize {
+        let conn = self.conn.lock();
+        conn.execute(
+            "DELETE FROM feed_cache WHERE COALESCE(NULLIF(upload_date, 0), cached_at) < ?1",
+            params![cutoff_ms],
+        )
+        .unwrap_or(0)
+    }
+
+    pub fn list_feed_cache(&self) -> Vec<FeedCacheEntry> {
+        let cutoff = Utc::now().timestamp_millis() - FEED_CACHE_RETENTION_MS;
+        let _ = self.prune_feed_cache_before(cutoff);
+        let conn = self.conn.lock();
+        let mut stmt = match conn.prepare(
+            "SELECT manga_id, source_id, manga_title, cover_url, manga_url,
+                    chapter_id, chapter_title, chapter_number, upload_date, chapter_url, cached_at
+             FROM feed_cache
+             ORDER BY COALESCE(upload_date, 0) DESC, cached_at DESC",
+        ) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+
+        stmt.query_map([], |row| {
+            Ok(FeedCacheEntry {
+                manga_id: row.get(0)?,
+                source_id: row.get(1)?,
+                manga_title: row.get(2)?,
+                cover_url: row.get(3)?,
+                manga_url: row.get(4)?,
+                chapter_id: row.get(5)?,
+                chapter_title: row.get(6)?,
+                chapter_number: row.get::<_, Option<f64>>(7)?.map(|n| n as f32),
+                upload_date: row.get(8)?,
+                chapter_url: row.get(9)?,
+                cached_at: row.get(10)?,
+            })
+        })
+        .map(|rows| rows.filter_map(Result::ok).collect())
+        .unwrap_or_default()
+    }
+
+    pub fn upsert_feed_cache(&self, entries: &[FeedCacheEntry]) -> anyhow::Result<()> {
+        let cutoff = Utc::now().timestamp_millis() - FEED_CACHE_RETENTION_MS;
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO feed_cache (
+                    manga_id, source_id, manga_title, cover_url, manga_url,
+                    chapter_id, chapter_title, chapter_number, upload_date, chapter_url, cached_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 ON CONFLICT(manga_id) DO UPDATE SET
+                    source_id = excluded.source_id,
+                    manga_title = excluded.manga_title,
+                    cover_url = COALESCE(excluded.cover_url, feed_cache.cover_url),
+                    manga_url = COALESCE(excluded.manga_url, feed_cache.manga_url),
+                    chapter_id = excluded.chapter_id,
+                    chapter_title = excluded.chapter_title,
+                    chapter_number = excluded.chapter_number,
+                    upload_date = COALESCE(excluded.upload_date, feed_cache.upload_date),
+                    chapter_url = COALESCE(excluded.chapter_url, feed_cache.chapter_url),
+                    cached_at = excluded.cached_at",
+            )?;
+            for e in entries {
+                let effective_ts = e.upload_date.filter(|&d| d > 0).unwrap_or(e.cached_at);
+                if effective_ts < cutoff {
+                    continue;
+                }
+                stmt.execute(params![
+                    e.manga_id,
+                    e.source_id,
+                    e.manga_title,
+                    e.cover_url,
+                    e.manga_url,
+                    e.chapter_id,
+                    e.chapter_title,
+                    e.chapter_number.map(|n| n as f64),
+                    e.upload_date,
+                    e.chapter_url,
+                    e.cached_at,
+                ])?;
+            }
+        }
+        tx.execute(
+            "DELETE FROM feed_cache WHERE COALESCE(NULLIF(upload_date, 0), cached_at) < ?1",
+            params![cutoff],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn update_cached_chapter_count(&self, manga_id: &str, count: u32) {
+        let conn = self.conn.lock();
+        let val = count as i64;
+        let _ = conn.execute(
+            "UPDATE library_manga SET cached_chapter_count = ?1 WHERE id = ?2",
+            params![val, manga_id],
+        );
+        let _ = conn.execute(
+            "UPDATE history_manga SET cached_chapter_count = ?1 WHERE id = ?2",
+            params![val, manga_id],
+        );
+    }
+
+    pub fn progress_summaries(&self) -> HashMap<String, MangaProgressSummary> {
+        let conn = self.conn.lock();
+        let mut map: HashMap<String, MangaProgressSummary> = HashMap::new();
+
+        for sql in [
+            "SELECT id, cached_chapter_count FROM library_manga WHERE cached_chapter_count IS NOT NULL",
+            "SELECT id, cached_chapter_count FROM history_manga WHERE cached_chapter_count IS NOT NULL",
+        ] {
+            if let Ok(mut stmt) = conn.prepare(sql) {
+                if let Ok(rows) = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))) {
+                    for (id, cnt) in rows.flatten() {
+                        if cnt > 0 {
+                            let entry = map.entry(id).or_insert(MangaProgressSummary {
+                                cached_chapter_count: None,
+                                read_chapters: 0,
+                                page_index: 0,
+                                total_pages: None,
+                            });
+                            let c = cnt as u32;
+                            entry.cached_chapter_count = Some(entry.cached_chapter_count.map_or(c, |prev| prev.max(c)));
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Ok(mut stmt) = conn.prepare("SELECT manga_id, COUNT(*) FROM chapter_progress GROUP BY manga_id") {
+            if let Ok(rows) = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))) {
+                for (id, read_cnt) in rows.flatten() {
+                    if read_cnt > 0 {
+                        let entry = map.entry(id).or_insert(MangaProgressSummary {
+                            cached_chapter_count: None,
+                            read_chapters: 0,
+                            page_index: 0,
+                            total_pages: None,
+                        });
+                        entry.read_chapters = read_cnt as usize;
+                    }
+                }
+            }
+        }
+
+        if let Ok(mut stmt) = conn.prepare("SELECT manga_id, page_index, total_pages FROM reading_progress") {
+            if let Ok(rows) = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                ))
+            }) {
+                for (id, page_idx, total_pages) in rows.flatten() {
+                    let entry = map.entry(id).or_insert(MangaProgressSummary {
+                        cached_chapter_count: None,
+                        read_chapters: 0,
+                        page_index: 0,
+                        total_pages: None,
+                    });
+                    entry.page_index = page_idx.max(0) as usize;
+                    entry.total_pages = total_pages.filter(|&v| v > 0).map(|v| v as usize);
+                }
+            }
+        }
+
+        map
     }
 }

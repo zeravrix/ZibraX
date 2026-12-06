@@ -81,6 +81,20 @@ impl AppState {
             }
         }
 
+        for (source_id_or_url, ua_str) in &settings.custom_source_user_agents {
+            let target_url = source_id_or_url
+                .parse::<url::Url>()
+                .ok()
+                .or_else(|| {
+                    reg.get(source_id_or_url)
+                        .and_then(|s| s.base_url().parse::<url::Url>().ok())
+                });
+
+            if let Some(url) = target_url {
+                zibra_sources::extractor::set_domain_user_agent(url.as_str(), ua_str);
+            }
+        }
+
         Self {
             app_dir,
             settings_store,

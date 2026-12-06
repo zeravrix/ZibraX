@@ -1,5 +1,6 @@
 use crate::extractor::{
-    fetch_html_resilient, is_cloudflare_challenge, lookup_domain_cookie, HostUnavailable,
+    apply_session_headers, fetch_html_resilient, is_cloudflare_challenge, parse_upload_date,
+    HostUnavailable,
 };
 use crate::{MangaPageResult, Source};
 use async_trait::async_trait;
@@ -112,12 +113,9 @@ impl DilarSource {
     }
 
     async fn api_get(&self, url: &str) -> anyhow::Result<Value> {
-        let mut req = self.client.get(url);
+        let mut req = apply_session_headers(self.client.get(url), url, false);
         for (k, v) in self.api_headers() {
             req = req.header(k, v);
-        }
-        if let Some(cookie) = lookup_domain_cookie(url) {
-            req = req.header("Cookie", cookie);
         }
         let resp = req.send().await?;
         let status = resp.status();
@@ -135,16 +133,11 @@ impl DilarSource {
     }
 
     async fn api_post(&self, url: &str, body_json: &str) -> anyhow::Result<Value> {
-        let mut req = self
-            .client
-            .post(url)
+        let mut req = apply_session_headers(self.client.post(url), url, false)
             .header("Content-Type", "application/json")
             .body(body_json.to_string());
         for (k, v) in self.api_headers() {
             req = req.header(k, v);
-        }
-        if let Some(cookie) = lookup_domain_cookie(url) {
-            req = req.header("Cookie", cookie);
         }
         let resp = req.send().await?;
         let status = resp.status();
@@ -322,7 +315,15 @@ impl Source for DilarSource {
                         };
                         let full_id = format!("{}/series/{}/{}#{}", self.base_url, series_id, ch_num_str, rel_id);
                         let num = ch_num_str.trim_end_matches(".00").parse::<f32>().ok();
-                        list.push(Chapter::new(full_id, manga.id.clone(), label, num, "DILAR"));
+                        let mut chapter = Chapter::new(full_id, manga.id.clone(), label, num, "DILAR");
+                        chapter.upload_date = rel
+                            .get("created_at")
+                            .or_else(|| rel.get("updated_at"))
+                            .or_else(|| ch.get("created_at"))
+                            .or_else(|| ch.get("updated_at"))
+                            .and_then(|v| v.as_str())
+                            .and_then(parse_upload_date);
+                        list.push(chapter);
                     }
                 }
             }

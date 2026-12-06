@@ -1,6 +1,6 @@
 use crate::extractor::{
-    extract_best_image_url, extract_chapter_pages, fetch_html_resilient, is_host_unavailable, parse_chapter_number,
-    resolve_url,
+    extract_best_image_url, extract_chapter_pages, extract_element_upload_date,
+    fetch_html_resilient, is_host_unavailable, parse_chapter_number, resolve_url,
 };
 use crate::{MangaPageResult, Source};
 use async_trait::async_trait;
@@ -19,6 +19,7 @@ static DETAIL_DESC_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".entry-co
 static DETAIL_IMG_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".thumb img, .infomanga img").unwrap());
 static CH_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("#chapterlist li a, .eplister ul li a, .bxcl ul li a, li.wp-manga-chapter a, .chapter-item a, .listing-chapters_wrap a, #Daftar_Chapter a, .daftarChapter a, .list-chapter a, td.judulseries a").unwrap());
 static NUM_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".chapternum").unwrap());
+static DATE_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".chapterdate, span.chapter-release-date, time, .dt").unwrap());
 
 fn is_non_series_url(base_url: &str, url: &str) -> bool {
     let clean = url.trim_end_matches('/');
@@ -196,6 +197,52 @@ impl MangaThemesiaEngine {
             items,
         })
     }
+
+    fn archive_candidates(&self, page: u32, order: &str) -> Vec<String> {
+        let p = page.max(1);
+        let mut candidates = Vec::new();
+        let mut push_sorted = |base_path: &str| {
+            let clean = base_path.trim_matches('/');
+            if clean.is_empty() {
+                if p <= 1 {
+                    candidates.push(format!("{}/?order={}", self.base_url, order));
+                } else {
+                    candidates.push(format!("{}/?page={}&order={}", self.base_url, p, order));
+                }
+            } else if p <= 1 {
+                candidates.push(format!("{}/{}/?order={}", self.base_url, clean, order));
+            } else {
+                candidates.push(format!("{}/{}/?page={}&order={}", self.base_url, clean, p, order));
+                candidates.push(format!("{}/{}/page/{}/?order={}", self.base_url, clean, p, order));
+            }
+        };
+
+        if let Some(ref lp) = self.list_path {
+            push_sorted(lp);
+        }
+        for path in ["comics", "manga", "series", "komik", ""] {
+            push_sorted(path);
+        }
+
+        if p <= 1 {
+            if let Some(ref lp) = self.list_path {
+                candidates.push(format!("{}/{}/", self.base_url, lp));
+            }
+            if order == "update" {
+                candidates.push(format!("{}/", self.base_url));
+            }
+            candidates.extend([
+                format!("{}/comics/", self.base_url),
+                format!("{}/browse/comics", self.base_url),
+                format!("{}/manga/", self.base_url),
+                format!("{}/series/", self.base_url),
+            ]);
+            if order != "update" {
+                candidates.push(format!("{}/", self.base_url));
+            }
+        }
+        candidates
+    }
 }
 
 #[async_trait]
@@ -209,71 +256,13 @@ impl Source for MangaThemesiaEngine {
 
     async fn popular(&self, page: u32) -> anyhow::Result<MangaPageResult> {
         let p = page.max(1);
-        let mut candidates = Vec::new();
-        if let Some(ref lp) = self.list_path {
-            if p <= 1 {
-                candidates.push(format!("{}/{}/?order=popular", self.base_url, lp));
-                candidates.push(format!("{}/{}/", self.base_url, lp));
-            } else {
-                candidates.push(format!("{}/{}/?page={}&order=popular", self.base_url, lp, p));
-                candidates.push(format!("{}/{}/page/{}/?order=popular", self.base_url, lp, p));
-            }
-        }
-        if p <= 1 {
-            candidates.extend(vec![
-                format!("{}/comics/?order=popular", self.base_url),
-                format!("{}/manga/?order=popular", self.base_url),
-                format!("{}/manga/?page=1&order=popular", self.base_url),
-                format!("{}/series/?order=popular", self.base_url),
-                format!("{}/komik/?order=popular", self.base_url),
-                format!("{}/comics/", self.base_url),
-                format!("{}/browse/comics", self.base_url),
-                format!("{}/manga/", self.base_url),
-                format!("{}/series/", self.base_url),
-                format!("{}/", self.base_url),
-            ]);
-        } else {
-            candidates.extend(vec![
-                format!("{}/comics/?page={}&order=popular", self.base_url, p),
-                format!("{}/manga/?page={}&order=popular", self.base_url, p),
-                format!("{}/manga/page/{}/?order=popular", self.base_url, p),
-                format!("{}/series/?page={}&order=popular", self.base_url, p),
-                format!("{}/page/{}/", self.base_url, p),
-            ]);
-        };
+        let candidates = self.archive_candidates(p, "popular");
         self.fetch_candidates(&candidates, p).await
     }
 
     async fn latest(&self, page: u32) -> anyhow::Result<MangaPageResult> {
         let p = page.max(1);
-        let mut candidates = Vec::new();
-        if let Some(ref lp) = self.list_path {
-            if p <= 1 {
-                candidates.push(format!("{}/{}/?order=update", self.base_url, lp));
-                candidates.push(format!("{}/{}/", self.base_url, lp));
-            } else {
-                candidates.push(format!("{}/{}/?page={}&order=update", self.base_url, lp, p));
-                candidates.push(format!("{}/{}/page/{}/?order=update", self.base_url, lp, p));
-            }
-        }
-        if p <= 1 {
-            candidates.extend(vec![
-                format!("{}/comics/?order=update", self.base_url),
-                format!("{}/manga/?order=update", self.base_url),
-                format!("{}/manga/?page=1&order=update", self.base_url),
-                format!("{}/series/?order=update", self.base_url),
-                format!("{}/comics/", self.base_url),
-                format!("{}/manga/", self.base_url),
-                format!("{}/", self.base_url),
-            ]);
-        } else {
-            candidates.extend(vec![
-                format!("{}/comics/?page={}&order=update", self.base_url, p),
-                format!("{}/manga/?page={}&order=update", self.base_url, p),
-                format!("{}/series/?page={}&order=update", self.base_url, p),
-                format!("{}/page/{}/", self.base_url, p),
-            ]);
-        };
+        let candidates = self.archive_candidates(p, "update");
         self.fetch_candidates(&candidates, p).await
     }
 
@@ -343,7 +332,9 @@ impl Source for MangaThemesiaEngine {
                         .filter(|s| !s.is_empty())
                         .unwrap_or_else(|| a.text().collect::<String>().trim().to_string());
                     let num = parse_chapter_number(&title);
-                    chapters.push(Chapter::new(full_url, manga.id.clone(), title, num, &self.id));
+                    let mut ch = Chapter::new(full_url, manga.id.clone(), title, num, &self.id);
+                    ch.upload_date = extract_element_upload_date(a, &DATE_SEL);
+                    chapters.push(ch);
                 }
             }
         }
@@ -360,5 +351,25 @@ impl Source for MangaThemesiaEngine {
             "#readerarea img, .rdminimal img, .reading-content img",
             &headers,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn archive_candidates_put_ordered_queries_first() {
+        let e = MangaThemesiaEngine::new("T", "T", "https://x.test", "en", 1, vec![], reqwest::Client::new())
+            .with_list_path("series");
+        let latest = e.archive_candidates(1, "update");
+        assert_eq!(latest[0], "https://x.test/series/?order=update");
+        let unsorted_idx = latest.iter().position(|u| u == "https://x.test/series/").unwrap();
+        let home_idx = latest.iter().position(|u| u == "https://x.test/").unwrap();
+        assert!(unsorted_idx > 0 && home_idx > unsorted_idx - 1);
+
+        let pop_p2 = e.archive_candidates(2, "popular");
+        assert_eq!(pop_p2[0], "https://x.test/series/?page=2&order=popular");
+        assert!(pop_p2.iter().all(|u| u.contains("order=popular")));
     }
 }

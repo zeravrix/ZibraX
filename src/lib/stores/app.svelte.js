@@ -50,6 +50,8 @@ export const appState = $state({
   activeChapters: [],
   initialPageIndex: 0,
   selectedSourceId: 'MANGADEX',
+  exploreState: null,
+  exploreResetSeq: 0,
   notification: null,
 });
 
@@ -62,7 +64,15 @@ export function notify(message, duration = 3000) {
   }, duration);
 }
 
-export function navigate(screen) {
+export function navigate(screen, opts = {}) {
+  const isDetailFlow = screen === 'details' || screen === 'reader';
+  if (opts.resetExplore || !isDetailFlow) {
+    appState.exploreState = null;
+  }
+  if (opts.resetExplore && appState.currentScreen === screen) {
+    appState.exploreResetSeq += 1;
+    return;
+  }
   const next = pushNavHistory(appState.historyStack, appState.currentScreen, screen);
   appState.historyStack = next.stack;
   appState.currentScreen = next.currentScreen;
@@ -200,7 +210,7 @@ export function applyTheme(settings) {
   const themeKey = String(settings.color_theme || 'totoro').toLowerCase();
   const pal = PALETTE_THEMES[themeKey] || PALETTE_THEMES.totoro;
   const hex = themeKey === 'highcontrast' && theme === 'light' ? '#111111' : pal.accent;
-  const accentFg = themeKey === 'highcontrast' && theme !== 'light' ? '#050505' : '#ffffff';
+  const accentFg = themeKey === 'highcontrast' && theme !== 'light' ? '#09090b' : '#ffffff';
   root.setAttribute('data-accent', themeKey);
   root.style.setProperty('--z-accent', hex);
   root.style.setProperty('--z-accent-fg', accentFg);
@@ -215,7 +225,6 @@ export function applyTheme(settings) {
     root.style.setProperty('--z-surface-variant', pal.lightRaised);
     root.style.setProperty('--z-surface-overlay', 'rgba(255, 255, 255, 0.92)');
     root.style.setProperty('--z-reader-bg', pal.lightBg);
-    root.style.setProperty('--z-accent-contrast', themeKey === 'highcontrast' ? '#ffffff' : '#ffffff');
   } else if (theme === 'amoled') {
     root.style.setProperty('--z-bg', '#000000');
     root.style.setProperty('--z-surface', '#07080a');

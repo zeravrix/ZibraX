@@ -1,24 +1,36 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { appState, goBack, openReader, notify, toChronologicalChapters, mediaUrl, plainSnapshot } from '../stores/app.svelte.js';
+  import { computeMangaProgressRatio, computeVirtualWindow, findChapterJumpIndex } from '../utils/readerNav.js';
   import CloudflareGate from '../components/CloudflareGate.svelte';
   import { 
     ArrowLeft, Heart, Play, Download, BookOpen, 
     Check, ShieldAlert, CheckCircle, Clock, User
   } from 'lucide-svelte';
 
+  const CHAPTER_ROW_STEP = 60;
+
   let manga = appState.activeManga;
   let chapters = [];
+  let chaptersError = null;
   let loading = true;
   let isFavorite = false;
   let progress = null;
   let sortAscending = false;
   let chapterFilter = '';
+  let jumpChapterInput = '';
+  let highlightedChapterId = null;
   let showCookieModal = false;
   let readChapters = new Set();
   let downloadedIds = new Set();
   let queuingIds = new Set();
+  let detailsViewEl = null;
+  let chaptersHostEl = null;
+  let relScrollTop = 0;
+  let viewportH = 720;
+  let scrollRaf = null;
+  let highlightTimer = null;
 
   async function refreshChapterBadges() {
     if (!manga) return;
@@ -40,6 +52,7 @@
   async function loadDetails() {
     if (!manga) return;
     loading = true;
+    chaptersError = null;
     try {
       invoke('record_history', { manga: plainSnapshot(manga) }).catch(() => {});
       isFavorite = await invoke('is_favorite', { mangaId: manga.id });
@@ -63,16 +76,25 @@
       }
 
       // Fetch chapters & badges
-      chapters = await invoke('get_chapters', {
-        sourceId: manga.source_id,
-        manga: plainSnapshot(manga),
-      });
+      try {
+        chapters = await invoke('get_chapters', {
+          sourceId: manga.source_id,
+          manga: plainSnapshot(manga),
+        });
+        if (chapters.length > 0) {
+          manga = { ...manga, cached_chapter_count: chapters.length };
+        }
+      } catch (e) {
+        chapters = [];
+        chaptersError = String(e);
+      }
       await refreshChapterBadges();
     } catch (e) {
       console.error('Failed to load manga details:', e);
       notify('Failed to load details: ' + e);
     } finally {
       loading = false;
+      tick().then(syncVirtualMetrics);
     }
   }
 
@@ -159,17 +181,77 @@
     : null;
 
   $: displayedChapters = (() => {
-    let list = [...chapters].filter(c => !chapterFilter || c.title.toLowerCase().includes(chapterFilter.toLowerCase()));
+    const filter = chapterFilter.trim().toLowerCase();
+    let list = filter
+      ? chapters.filter(c => (c.title || '').toLowerCase().includes(filter))
+      : [...chapters];
     return sortAscending ? list.reverse() : list;
   })();
 
-  onMount(() => {
-    loadDetails();
+  $: readPct = Math.round(
+    computeMangaProgressRatio({
+      cached_chapter_count: chapters.length || manga?.cached_chapter_count || 0,
+      read_chapters: readChapters.size,
+      page_index: progress?.page_index || 0,
+      total_pages: progress?.total_pages || 0,
+    }) * 100
+  );
+
+  $: chapterWin = computeVirtualWindow(displayedChapters.length, relScrollTop, viewportH, CHAPTER_ROW_STEP, 10);
+  $: visibleChapters = displayedChapters.slice(chapterWin.startIndex, chapterWin.endIndex);
+
+  function getChaptersTopOffset() {
+    if (!detailsViewEl || !chaptersHostEl) return 0;
+    return detailsViewEl.scrollTop + chaptersHostEl.getBoundingClientRect().top - detailsViewEl.getBoundingClientRect().top;
+  }
+
+  function syncVirtualMetrics() {
+    if (!detailsViewEl) return;
+    viewportH = Math.max(360, detailsViewEl.clientHeight || 720);
+    relScrollTop = Math.max(0, detailsViewEl.scrollTop - getChaptersTopOffset());
+  }
+
+  function handleDetailsScroll() {
+    if (scrollRaf !== null) return;
+    scrollRaf = requestAnimationFrame(() => {
+      scrollRaf = null;
+      syncVirtualMetrics();
+    });
+  }
+
+  async function jumpToChapter() {
+    const idx = findChapterJumpIndex(displayedChapters, jumpChapterInput);
+    if (idx < 0 || !detailsViewEl) {
+      notify('Chapter not found');
+      return;
+    }
+    await tick();
+    const targetTop = Math.max(0, getChaptersTopOffset() + idx * CHAPTER_ROW_STEP - Math.round(viewportH * 0.25));
+    detailsViewEl.scrollTo({ top: targetTop, behavior: 'smooth' });
+    highlightedChapterId = displayedChapters[idx].id;
+    syncVirtualMetrics();
+    if (highlightTimer) clearTimeout(highlightTimer);
+    highlightTimer = setTimeout(() => {
+      highlightedChapterId = null;
+    }, 2200);
+  }
+
+  onMount(async () => {
+    window.addEventListener('resize', syncVirtualMetrics);
+    await loadDetails();
+    await tick();
+    syncVirtualMetrics();
+  });
+
+  onDestroy(() => {
+    window.removeEventListener('resize', syncVirtualMetrics);
+    if (scrollRaf !== null) cancelAnimationFrame(scrollRaf);
+    if (highlightTimer) clearTimeout(highlightTimer);
   });
 </script>
 
 {#if manga}
-  <div class="details-view">
+  <div class="details-view" bind:this={detailsViewEl} on:scroll={handleDetailsScroll}>
     <!-- Top Bar -->
     <div class="top-nav">
       <button class="nav-btn" on:click={goBack} title="Back">
@@ -214,7 +296,10 @@
             {#if manga.author}
               <span class="meta-item"><User size={15} /> {manga.author}</span>
             {/if}
-            <span class="meta-item"><BookOpen size={15} /> {chapters.length} Chapters</span>
+            <span class="meta-item">
+              <BookOpen size={15} />
+              {chapters.length} Chapters{#if readChapters.size > 0 && chapters.length > 0} · {readPct}% read{/if}
+            </span>
           </div>
 
           <div class="genres-row">
@@ -248,6 +333,16 @@
 
     <!-- Description & Chapters -->
     <div class="body-section">
+      {#if chaptersError && !loading}
+        <div class="source-alert" role="alert">
+          <ShieldAlert size={16} class="source-alert-icon" />
+          <span class="source-alert-text">Source verification or network check required to load chapters.</span>
+          <button type="button" class="source-alert-btn" on:click={handleSolveCloudflare}>
+            Verify Source
+          </button>
+        </div>
+      {/if}
+
       {#if manga.description}
         <div class="description-box">
           <h3 class="section-title">Synopsis</h3>
@@ -258,14 +353,29 @@
       <div class="chapters-header">
         <h3 class="section-title">Chapters ({displayedChapters.length})</h3>
         <div class="chapter-controls">
+          <form class="ch-jump-form" on:submit|preventDefault={jumpToChapter}>
+            <input
+              type="text"
+              class="ch-jump-input"
+              placeholder="Jump #..."
+              aria-label="Jump to chapter number"
+              bind:value={jumpChapterInput}
+            />
+            <button type="submit" class="ch-jump-btn">Go</button>
+          </form>
           <input
             type="search"
             class="ch-filter-input"
             placeholder="Filter chapters..."
             aria-label="Filter chapters"
             bind:value={chapterFilter}
+            on:input={() => tick().then(syncVirtualMetrics)}
           />
-          <button type="button" class="sort-toggle" on:click={() => sortAscending = !sortAscending}>
+          <button
+            type="button"
+            class="sort-toggle"
+            on:click={() => { sortAscending = !sortAscending; tick().then(syncVirtualMetrics); }}
+          >
             {sortAscending ? 'Oldest First' : 'Newest First'}
           </button>
         </div>
@@ -277,77 +387,79 @@
           <p>Fetching chapter list...</p>
         </div>
       {:else if displayedChapters.length === 0}
-        <div class="empty-cf-banner">
-          <ShieldAlert size={28} class="empty-cf-icon" />
-          <div class="empty-cf-info">
-            <h3 class="empty-cf-title">No chapters available or access restricted</h3>
-            <p class="empty-cf-desc">If this source is protected by Cloudflare Turnstile, click below to open Z Browser and pass the check.</p>
-          </div>
-          <button type="button" class="empty-cf-action" on:click={handleSolveCloudflare}>
-            <ShieldAlert size={16} />
-            Pass Cloudflare (Z Browser)
-          </button>
+        <div class="empty-chapters-state">
+          <p>{chaptersError ? 'Unable to load chapters until verification completes.' : chapterFilter ? 'No chapters match your filter.' : 'No chapters found.'}</p>
         </div>
       {:else}
-        <div class="chapters-list">
-          {#each displayedChapters as chapter (chapter.id)}
-            {@const isRead = readChapters.has(chapter.id)}
-            {@const isDownloaded = downloadedIds.has(chapter.id)}
-            <div
-              class="chapter-row"
-              class:current={progress?.chapter_id === chapter.id}
-              class:read={isRead}
-            >
-              <button
-                type="button"
-                class="chapter-open-btn"
-                on:click={() => openReader(manga, chapter, 0, chapters)}
+        <div
+          class="chapters-virtual-host"
+          bind:this={chaptersHostEl}
+          style="height: {chapterWin.totalHeight}px;"
+        >
+          <div
+            class="chapters-list chapters-virtual-window"
+            style="transform: translateY({chapterWin.offsetTop}px);"
+          >
+            {#each visibleChapters as chapter (chapter.id)}
+              {@const isRead = readChapters.has(chapter.id)}
+              {@const isDownloaded = downloadedIds.has(chapter.id)}
+              <div
+                class="chapter-row"
+                class:current={progress?.chapter_id === chapter.id}
+                class:highlighted={highlightedChapterId === chapter.id}
+                class:read={isRead}
               >
-                <div class="chapter-info">
-                  <span class="chapter-name">{chapter.title}</span>
-                  {#if chapter.upload_date}
-                    <span class="chapter-date">
-                      {new Date(chapter.upload_date).toLocaleDateString()}
-                    </span>
+                <button
+                  type="button"
+                  class="chapter-open-btn"
+                  on:click={() => openReader(manga, chapter, 0, chapters)}
+                >
+                  <div class="chapter-info">
+                    <span class="chapter-name">{chapter.title}</span>
+                    {#if chapter.upload_date}
+                      <span class="chapter-date">
+                        {new Date(chapter.upload_date).toLocaleDateString()}
+                      </span>
+                    {/if}
+                  </div>
+                  <div class="chapter-actions">
+                    {#if progress?.chapter_id === chapter.id}
+                      <span class="reading-badge">Reading</span>
+                    {:else if isRead}
+                      <span class="read-badge">Read</span>
+                    {/if}
+                    <Play size={16} class="play-icon" />
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  class="ch-dl-btn"
+                  class:downloaded={isRead}
+                  title={isRead ? 'Marked as read' : 'Mark chapter as read'}
+                  aria-label={isRead ? `${chapter.title} already read` : `Mark ${chapter.title} as read`}
+                  disabled={isRead}
+                  on:click={() => handleMarkChapterRead(chapter)}
+                >
+                  <CheckCircle size={15} />
+                </button>
+                <button
+                  type="button"
+                  class="ch-dl-btn"
+                  class:downloaded={isDownloaded}
+                  title={isDownloaded ? 'Downloaded for offline reading' : 'Download chapter (.cbz)'}
+                  aria-label={isDownloaded ? `Downloaded ${chapter.title}` : `Download ${chapter.title}`}
+                  disabled={isDownloaded || queuingIds.has(chapter.id)}
+                  on:click={() => handleDownloadChapter(chapter)}
+                >
+                  {#if isDownloaded}
+                    <Check size={15} />
+                  {:else}
+                    <Download size={15} />
                   {/if}
-                </div>
-                <div class="chapter-actions">
-                  {#if progress?.chapter_id === chapter.id}
-                    <span class="reading-badge">Reading</span>
-                  {:else if isRead}
-                    <span class="read-badge">Read</span>
-                  {/if}
-                  <Play size={16} class="play-icon" />
-                </div>
-              </button>
-              <button
-                type="button"
-                class="ch-dl-btn"
-                class:downloaded={isRead}
-                title={isRead ? 'Marked as read' : 'Mark chapter as read'}
-                aria-label={isRead ? `${chapter.title} already read` : `Mark ${chapter.title} as read`}
-                disabled={isRead}
-                on:click={() => handleMarkChapterRead(chapter)}
-              >
-                <CheckCircle size={15} />
-              </button>
-              <button
-                type="button"
-                class="ch-dl-btn"
-                class:downloaded={isDownloaded}
-                title={isDownloaded ? 'Downloaded for offline reading' : 'Download chapter (.cbz)'}
-                aria-label={isDownloaded ? `Downloaded ${chapter.title}` : `Download ${chapter.title}`}
-                disabled={isDownloaded || queuingIds.has(chapter.id)}
-                on:click={() => handleDownloadChapter(chapter)}
-              >
-                {#if isDownloaded}
-                  <Check size={15} />
-                {:else}
-                  <Download size={15} />
-                {/if}
-              </button>
-            </div>
-          {/each}
+                </button>
+              </div>
+            {/each}
+          </div>
         </div>
       {/if}
     </div>
@@ -626,57 +738,51 @@
     color: #22c55e;
   }
 
-  .empty-cf-banner {
+  .source-alert {
     display: flex;
     align-items: center;
-    gap: var(--z-space-4);
-    background: rgba(139, 92, 246, 0.08);
-    border: 1px solid rgba(139, 92, 246, 0.3);
-    border-radius: var(--z-radius-lg);
-    padding: var(--z-space-5) var(--z-space-6);
-    margin: var(--z-space-6) 0;
+    gap: 10px;
+    background: var(--z-surface);
+    border: 1px solid var(--z-border);
+    border-radius: var(--z-radius-md);
+    padding: 10px 14px;
+    margin-bottom: var(--z-space-4);
   }
 
-  :global(.empty-cf-icon) {
-    color: #a78bfa;
+  :global(.source-alert-icon) {
+    color: var(--z-text-muted);
     flex-shrink: 0;
   }
 
-  .empty-cf-info {
+  .source-alert-text {
     flex: 1;
-  }
-
-  .empty-cf-title {
-    font-size: var(--z-text-base);
-    font-weight: 700;
-    color: var(--z-text);
-    margin-bottom: 4px;
-  }
-
-  .empty-cf-desc {
     font-size: var(--z-text-xs);
     color: var(--z-text-muted);
-    line-height: 1.5;
   }
 
-  .empty-cf-action {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    background: #7c3aed;
-    color: #ffffff;
+  .source-alert-btn {
+    background: var(--z-surface-raised);
+    border: 1px solid var(--z-border);
+    color: var(--z-text);
     font-size: var(--z-text-xs);
     font-weight: 600;
-    padding: 8px 16px;
-    border-radius: var(--z-radius-md);
-    border: none;
+    padding: 6px 12px;
+    border-radius: var(--z-radius-sm);
     cursor: pointer;
     white-space: nowrap;
-    transition: background 0.2s;
+    transition: border-color 0.15s ease, background 0.15s ease;
   }
 
-  .empty-cf-action:hover {
-    background: #6d28d9;
+  .source-alert-btn:hover {
+    border-color: var(--z-border-hover);
+    background: var(--z-border-hover);
+  }
+
+  .empty-chapters-state {
+    padding: var(--z-space-6) 0;
+    text-align: center;
+    font-size: var(--z-text-sm);
+    color: var(--z-text-muted);
   }
 
   .body-section {
@@ -719,21 +825,33 @@
     border-radius: var(--z-radius-sm);
   }
 
+  .chapters-virtual-host {
+    position: relative;
+    width: 100%;
+    overflow: hidden;
+  }
+
   .chapters-list {
     display: flex;
     flex-direction: column;
-    gap: var(--z-space-2);
+    gap: 8px;
+  }
+
+  .chapters-virtual-window {
+    will-change: transform;
   }
 
   .chapter-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    height: 52px;
+    box-sizing: border-box;
     padding: 4px 8px 4px 4px;
     background: var(--z-surface);
     border: 1px solid var(--z-border);
     border-radius: var(--z-radius-md);
-    transition: all var(--z-duration-fast) var(--z-ease-out);
+    transition: background var(--z-duration-fast) var(--z-ease-out), border-color var(--z-duration-fast) var(--z-ease-out);
   }
 
   .chapter-row.read {
@@ -746,7 +864,8 @@
     opacity: 1;
   }
 
-  .chapter-row.current {
+  .chapter-row.current,
+  .chapter-row.highlighted {
     border-color: var(--z-accent);
     background: var(--z-accent-muted);
     opacity: 1;
@@ -758,8 +877,37 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: var(--z-space-2) var(--z-space-3);
+    padding: 4px var(--z-space-3);
     text-align: left;
+  }
+
+  .ch-jump-form {
+    display: flex;
+    align-items: center;
+    background: var(--z-surface);
+    border: 1px solid var(--z-border);
+    border-radius: var(--z-radius-full);
+    overflow: hidden;
+  }
+
+  .ch-jump-input {
+    width: 72px;
+    padding: 5px 8px 5px 10px;
+    font-size: var(--z-text-xs);
+    color: var(--z-text);
+    background: transparent;
+    border: none;
+    outline: none;
+  }
+
+  .ch-jump-btn {
+    padding: 5px 10px;
+    font-size: var(--z-text-xs);
+    font-weight: 600;
+    color: var(--z-text);
+    background: var(--z-surface-raised);
+    border: none;
+    cursor: pointer;
   }
 
   .ch-filter-input {
@@ -769,7 +917,7 @@
     padding: 5px 12px;
     font-size: var(--z-text-xs);
     color: var(--z-text);
-    width: 160px;
+    width: 150px;
   }
 
   .ch-filter-input:focus {
@@ -778,6 +926,7 @@
 
   .chapter-controls {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
   }
@@ -815,17 +964,23 @@
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: 3px;
+    gap: 2px;
+    min-width: 0;
+    overflow: hidden;
   }
 
   .chapter-name {
     font-size: var(--z-text-sm);
     font-weight: 500;
     color: var(--z-text);
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .chapter-date {
-    font-size: var(--z-text-xs);
+    font-size: 11px;
     color: var(--z-text-muted);
   }
 
@@ -839,7 +994,7 @@
   .reading-badge {
     font-size: var(--z-text-xs);
     background: var(--z-accent);
-    color: #ffffff;
+    color: var(--z-accent-fg, #ffffff);
     padding: 2px 8px;
     border-radius: var(--z-radius-full);
     font-weight: 600;

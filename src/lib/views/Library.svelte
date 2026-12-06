@@ -5,12 +5,14 @@
   import SearchBar from '../components/SearchBar.svelte';
   import EmptyState from '../components/EmptyState.svelte';
   import { appState, notify, openReader, navigate, mediaUrl, plainSnapshot, toChronologicalChapters } from '../stores/app.svelte.js';
+  import { groupFeedItemsByDate, computeMangaProgressRatio } from '../utils/readerNav.js';
   import { Heart, History, Trash2, Rss, Download, BookOpen, X, ChevronDown, ChevronRight } from 'lucide-svelte';
 
   export let mode = 'history'; // 'history' | 'favorites' | 'feed' | 'downloads'
 
   let mangas = [];
   let feedItems = [];
+  let feedRefreshing = false;
   let downloadItems = [];
   let collapsedGroups = new Set();
   let loading = true;
@@ -57,6 +59,157 @@
     }
   }
 
+  function cacheEntryToFeedItem(entry) {
+    return {
+      manga: {
+        id: entry.manga_id,
+        source_id: entry.source_id,
+        title: entry.manga_title,
+        cover_url: entry.cover_url || null,
+        url: entry.manga_url || entry.manga_id,
+        genres: [],
+        description: '',
+        is_manhwa: true,
+      },
+      chapter: {
+        id: entry.chapter_id,
+        manga_id: entry.manga_id,
+        source_id: entry.source_id,
+        title: entry.chapter_title,
+        number: entry.chapter_number ?? null,
+        upload_date: entry.upload_date ?? null,
+        url: entry.chapter_url || entry.chapter_id,
+      },
+      chapters: null,
+      cachedAt: entry.cached_at || 0,
+    };
+  }
+
+  function buildFeedCacheEntry(manga, chapter, nowMs) {
+    return {
+      manga_id: manga.id,
+      source_id: manga.source_id,
+      manga_title: manga.title,
+      cover_url: manga.cover_url || null,
+      manga_url: manga.url || null,
+      chapter_id: chapter.id,
+      chapter_title: chapter.title,
+      chapter_number: chapter.number ?? null,
+      upload_date: chapter.upload_date ?? null,
+      chapter_url: chapter.url || null,
+      cached_at: nowMs,
+    };
+  }
+
+  function mergeFeedItems(cachedItems, liveItems) {
+    const byManga = new Map();
+    for (const item of cachedItems) {
+      if (item?.manga?.id) byManga.set(item.manga.id, item);
+    }
+    for (const item of liveItems) {
+      if (item?.manga?.id) byManga.set(item.manga.id, item);
+    }
+    return Array.from(byManga.values());
+  }
+
+  async function loadCachedFeed() {
+    try {
+      const cached = await invoke('get_cached_feed');
+      return Array.isArray(cached) ? cached.map(cacheEntryToFeedItem) : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function resolveChapterFeedDate(chapter, prevCachedItem, nowMs) {
+    if (Number(chapter?.upload_date) > 0) {
+      return chapter;
+    }
+    const prevDate = Number(prevCachedItem?.chapter?.upload_date) || 0;
+    if (prevCachedItem?.chapter?.id === chapter?.id && prevDate > 0) {
+      return { ...chapter, upload_date: prevDate };
+    }
+    return { ...chapter, upload_date: nowMs };
+  }
+
+  async function fetchLiveFeedItems(favs, existingByManga) {
+    const nowMs = Date.now();
+    return mapConcurrent(favs, 6, async (m) => {
+      try {
+        const chs = await invoke('get_chapters', { sourceId: m.source_id, manga: plainSnapshot(m) });
+        if (chs && chs.length > 0) {
+          const chrono = toChronologicalChapters(chs);
+          const newestRaw = chrono[chrono.length - 1] || chs[0];
+          const newest = resolveChapterFeedDate(newestRaw, existingByManga.get(m.id), nowMs);
+          return { manga: m, chapter: newest, chapters: chs, cachedAt: nowMs };
+        }
+      } catch (_) {}
+      return null;
+    });
+  }
+
+  async function persistFeedCache(liveItems) {
+    if (!liveItems || liveItems.length === 0) return;
+    const nowMs = Date.now();
+    const entries = liveItems.map(item => buildFeedCacheEntry(item.manga, item.chapter, nowMs));
+    try {
+      await invoke('save_feed_cache', { entries });
+    } catch (_) {}
+  }
+
+  async function loadFeed(favs) {
+    const cached = await loadCachedFeed();
+    const existingByManga = new Map(cached.map(item => [item.manga.id, item]));
+    if (cached.length > 0) {
+      feedItems = cached;
+      loading = false;
+    }
+    feedRefreshing = true;
+    try {
+      const liveItems = await fetchLiveFeedItems(favs, existingByManga);
+      feedItems = mergeFeedItems(cached, liveItems);
+      await persistFeedCache(liveItems);
+    } finally {
+      feedRefreshing = false;
+    }
+  }
+
+  function applyProgressSummaries(summaries) {
+    const nextMap = {};
+    for (const [id, summary] of Object.entries(summaries || {})) {
+      const ratio = computeMangaProgressRatio(summary);
+      if (ratio > 0) nextMap[id] = ratio;
+    }
+    progressMap = nextMap;
+  }
+
+  async function loadProgressSummaries() {
+    try {
+      const summaries = await invoke('get_progress_summaries');
+      applyProgressSummaries(summaries);
+      return summaries || {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  async function refreshReadFavoritesChapterCounts(favs, summaries) {
+    const tracked = favs.filter(m => (summaries?.[m.id]?.read_chapters || 0) > 0);
+    if (tracked.length === 0) return;
+    await mapConcurrent(tracked, 4, async (m) => {
+      try {
+        const chs = await invoke('get_chapters', { sourceId: m.source_id, manga: plainSnapshot(m) });
+        if (chs && chs.length > 0) {
+          const prev = summaries[m.id] || {};
+          const ratio = computeMangaProgressRatio({ ...prev, cached_chapter_count: chs.length });
+          if (ratio > 0) {
+            progressMap = { ...progressMap, [m.id]: ratio };
+          }
+        }
+      } catch (_) {}
+    });
+  }
+
   async function loadLibraryData() {
     loading = true;
     try {
@@ -67,35 +220,17 @@
         mangas = favs;
       } else if (mode === 'feed') {
         mangas = favs;
-        const rawFeed = await mapConcurrent(favs.slice(0, 20), 4, async (m) => {
-          try {
-            const chs = await invoke('get_chapters', { sourceId: m.source_id, manga: plainSnapshot(m) });
-            if (chs && chs.length > 0) {
-              const chrono = toChronologicalChapters(chs);
-              const newest = chrono[chrono.length - 1] || chs[0];
-              return { manga: m, chapter: newest, chapters: chs };
-            }
-          } catch (_) {}
-          return null;
-        });
-        feedItems = rawFeed.sort((a, b) => (b.chapter?.upload_date || 0) - (a.chapter?.upload_date || 0));
+        await loadFeed(favs);
       } else if (mode === 'downloads') {
         await refreshDownloadsOnly();
       } else {
         mangas = await invoke('get_history');
       }
 
-      // Load progress for each manga
-      const pMap = {};
-      await mapConcurrent(mangas, 8, async (m) => {
-        try {
-          const p = await invoke('get_reading_progress', { mangaId: m.id });
-          if (p && p.total_pages > 0) {
-            pMap[m.id] = Math.min(1, (p.page_index + 1) / p.total_pages);
-          }
-        } catch (_) {}
-      });
-      progressMap = pMap;
+      const summaries = await loadProgressSummaries();
+      if (mode === 'favorites' || mode === 'history') {
+        refreshReadFavoritesChapterCounts(favs, summaries);
+      }
     } catch (e) {
       console.error('Failed to load library:', e);
       notify('Failed to load library data: ' + e);
@@ -262,6 +397,8 @@
     );
   });
 
+  $: groupedFeedSections = groupFeedItemsByDate(filteredFeedItems);
+
   $: filteredDownloads = downloadItems.filter(d =>
     !searchQuery ||
     d.manga_title.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -391,32 +528,43 @@
           onAction={() => navigate('explore')}
         />
       {:else}
-        <div class="feed-list">
-          {#each filteredFeedItems as item}
-            {@const coverReferer = item.manga.url || (typeof item.manga.id === 'string' && /^https?:\/\//i.test(item.manga.id) ? item.manga.id : null)}
-            <div 
-              class="feed-item" 
-              role="button"
-              tabindex="0"
-              on:click={() => openReader(item.manga, item.chapter, 0, item.chapters)}
-              on:keydown={(e) => (e.key === 'Enter' || e.key === ' ') && openReader(item.manga, item.chapter, 0, item.chapters)}
-            >
-              <div class="feed-thumb-wrap">
-                {#if item.manga.cover_url}
-                  <img src={mediaUrl(item.manga.cover_url, coverReferer, 'cover')} alt={item.manga.title} class="feed-thumb" />
-                {:else}
-                  <div class="feed-thumb-fallback"><BookOpen size={16} /></div>
-                {/if}
+        {#if feedRefreshing}
+          <div class="feed-sync-note">Updating latest releases...</div>
+        {/if}
+        <div class="feed-groups">
+          {#each groupedFeedSections as group (group.label)}
+            <section class="feed-date-section">
+              <h3 class="feed-date-header">{group.label}</h3>
+              <div class="feed-list">
+                {#each group.items as item (item.manga.id)}
+                  {@const coverReferer = item.manga.url || (typeof item.manga.id === 'string' && /^https?:\/\//i.test(item.manga.id) ? item.manga.id : null)}
+                  {@const navChapters = item.chapters && item.chapters.length ? item.chapters : [item.chapter]}
+                  <div 
+                    class="feed-item" 
+                    role="button"
+                    tabindex="0"
+                    on:click={() => openReader(item.manga, item.chapter, 0, navChapters)}
+                    on:keydown={(e) => (e.key === 'Enter' || e.key === ' ') && openReader(item.manga, item.chapter, 0, navChapters)}
+                  >
+                    <div class="feed-thumb-wrap">
+                      {#if item.manga.cover_url}
+                        <img src={mediaUrl(item.manga.cover_url, coverReferer, 'cover')} alt={item.manga.title} class="feed-thumb" />
+                      {:else}
+                        <div class="feed-thumb-fallback"><BookOpen size={16} /></div>
+                      {/if}
+                    </div>
+                    <div class="feed-info">
+                      <span class="feed-manga-title">{item.manga.title}</span>
+                      <div class="feed-chapter-row">
+                        <span class="feed-ch-badge">{item.chapter.title || ('Chapter ' + (item.chapter.number ?? 'New'))}</span>
+                        <span class="feed-source-tag">{item.manga.source_id}</span>
+                      </div>
+                    </div>
+                    <button class="feed-read-action" type="button">Read</button>
+                  </div>
+                {/each}
               </div>
-              <div class="feed-info">
-                <span class="feed-manga-title">{item.manga.title}</span>
-                <div class="feed-chapter-row">
-                  <span class="feed-ch-badge">{item.chapter.title || ('Chapter ' + (item.chapter.number ?? 'New'))}</span>
-                  <span class="feed-source-tag">{item.manga.source_id}</span>
-                </div>
-              </div>
-              <button class="feed-read-action" type="button">Read</button>
-            </div>
+            </section>
           {/each}
         </div>
       {/if}
@@ -624,13 +772,41 @@
   }
 
   /* FEED VIEW STYLING */
+  .feed-sync-note {
+    font-size: var(--z-text-xs);
+    color: var(--z-text-muted);
+    padding-top: var(--z-space-3);
+  }
+
+  .feed-groups {
+    display: flex;
+    flex-direction: column;
+    gap: var(--z-space-5);
+    width: 100%;
+    max-width: 820px;
+    padding: var(--z-space-4) 0;
+  }
+
+  .feed-date-section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--z-space-2);
+  }
+
+  .feed-date-header {
+    font-size: var(--z-text-xs);
+    font-weight: 700;
+    color: var(--z-text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    padding: 0 2px;
+  }
+
   .feed-list {
     display: flex;
     flex-direction: column;
     gap: var(--z-space-3);
     width: 100%;
-    max-width: 820px;
-    padding: var(--z-space-4) 0;
   }
 
   .feed-item {
@@ -713,7 +889,7 @@
   .feed-read-action {
     padding: 6px 14px;
     background: var(--z-accent);
-    color: #ffffff;
+    color: var(--z-accent-fg, #ffffff);
     font-size: var(--z-text-xs);
     font-weight: 600;
     border-radius: var(--z-radius-full);
@@ -757,7 +933,7 @@
 
   .chip.active {
     background: var(--z-accent);
-    color: #ffffff;
+    color: var(--z-accent-fg, #ffffff);
     font-weight: 600;
   }
 

@@ -8,6 +8,8 @@ use zibra_core::{MangaPage, DEFAULT_PLATFORM, DEFAULT_USER_AGENT};
 
 static DOMAIN_COOKIES: Lazy<RwLock<HashMap<String, String>>> =
     Lazy::new(|| RwLock::new(HashMap::new()));
+static DOMAIN_USER_AGENTS: Lazy<RwLock<HashMap<String, String>>> =
+    Lazy::new(|| RwLock::new(HashMap::new()));
 
 pub fn set_domain_cookie(domain_or_url: &str, cookie: &str) {
     let host = extract_cookie_host(domain_or_url);
@@ -20,6 +22,14 @@ pub fn clear_domain_cookie(domain_or_url: &str) {
     let host = extract_cookie_host(domain_or_url);
     if !host.is_empty() {
         DOMAIN_COOKIES.write().remove(&host);
+        DOMAIN_USER_AGENTS.write().remove(&host);
+    }
+}
+
+pub fn set_domain_user_agent(domain_or_url: &str, user_agent: &str) {
+    let host = extract_cookie_host(domain_or_url);
+    if !host.is_empty() && !user_agent.trim().is_empty() {
+        DOMAIN_USER_AGENTS.write().insert(host, user_agent.trim().to_string());
     }
 }
 
@@ -32,12 +42,12 @@ fn extract_cookie_host(input: &str) -> String {
     raw.trim_start_matches("www.").trim_start_matches('.').to_string()
 }
 
-pub fn lookup_domain_cookie(url: &str) -> Option<String> {
+fn lookup_domain_map(store: &Lazy<RwLock<HashMap<String, String>>>, url: &str) -> Option<String> {
     let host = extract_cookie_host(url);
     if host.is_empty() {
         return None;
     }
-    let map = DOMAIN_COOKIES.read();
+    let map = store.read();
     if let Some(c) = map.get(&host) {
         return Some(c.clone());
     }
@@ -47,6 +57,40 @@ pub fn lookup_domain_cookie(url: &str) -> Option<String> {
         }
     }
     None
+}
+
+pub fn lookup_domain_cookie(url: &str) -> Option<String> {
+    lookup_domain_map(&DOMAIN_COOKIES, url)
+}
+
+pub fn lookup_domain_user_agent(url: &str) -> Option<String> {
+    lookup_domain_map(&DOMAIN_USER_AGENTS, url)
+}
+
+/// Applies captured Z Browser User-Agent (omitting conflicting Chrome client hints for WebKit UAs) and cookies.
+pub fn apply_session_headers(mut req: reqwest::RequestBuilder, url: &str, is_document: bool) -> reqwest::RequestBuilder {
+    let ua = lookup_domain_user_agent(url).unwrap_or_else(|| DEFAULT_USER_AGENT.to_string());
+    req = req.header("User-Agent", &ua);
+    if ua.contains("Chrome/") || ua.contains("Chromium/") || ua.contains("Edg/") {
+        req = req
+            .header("Sec-Ch-Ua", "\"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"")
+            .header("Sec-Ch-Ua-Mobile", "?0")
+            .header("Sec-Ch-Ua-Platform", DEFAULT_PLATFORM);
+    }
+    if is_document {
+        req = req
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
+            .header("Accept-Language", "en-US,en;q=0.9,ar;q=0.8")
+            .header("Sec-Fetch-Dest", "document")
+            .header("Sec-Fetch-Mode", "navigate")
+            .header("Sec-Fetch-Site", "none")
+            .header("Sec-Fetch-User", "?1")
+            .header("Upgrade-Insecure-Requests", "1");
+    }
+    if let Some(cookie) = lookup_domain_cookie(url) {
+        req = req.header("Cookie", cookie);
+    }
+    req
 }
 
 pub fn is_cloudflare_challenge(status: u16, body: &str) -> bool {
@@ -333,19 +377,7 @@ pub async fn fetch_html_resilient(
     url: &str,
     referer: Option<&str>,
 ) -> anyhow::Result<String> {
-    let mut req = client
-        .get(url)
-        .header("User-Agent", DEFAULT_USER_AGENT)
-        .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
-        .header("Accept-Language", "en-US,en;q=0.9,ar;q=0.8")
-        .header("Sec-Ch-Ua", "\"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"")
-        .header("Sec-Ch-Ua-Mobile", "?0")
-        .header("Sec-Ch-Ua-Platform", DEFAULT_PLATFORM)
-        .header("Sec-Fetch-Dest", "document")
-        .header("Sec-Fetch-Mode", "navigate")
-        .header("Sec-Fetch-Site", "none")
-        .header("Sec-Fetch-User", "?1")
-        .header("Upgrade-Insecure-Requests", "1");
+    let mut req = apply_session_headers(client.get(url), url, true);
     if let Some(r) = referer {
         req = req.header("Referer", r);
     }
@@ -395,6 +427,7 @@ async fn fetch_via_curl(url: &str, referer: Option<&str>) -> anyhow::Result<Stri
     if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
         anyhow::bail!("curl fallback only supports http/https URLs");
     }
+    let effective_ua = lookup_domain_user_agent(trimmed).unwrap_or_else(|| DEFAULT_USER_AGENT.to_string());
     let mut cmd = tokio::process::Command::new("curl");
     cmd.arg("-sS")
         .arg("-L")
@@ -404,17 +437,11 @@ async fn fetch_via_curl(url: &str, referer: Option<&str>) -> anyhow::Result<Stri
         .arg("-w")
         .arg("\n__ZCODE:%{http_code}")
         .arg("-A")
-        .arg(DEFAULT_USER_AGENT)
+        .arg(&effective_ua)
         .arg("-H")
         .arg("Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
         .arg("-H")
         .arg("Accept-Language: en-US,en;q=0.9,ar;q=0.8")
-        .arg("-H")
-        .arg("Sec-Ch-Ua: \"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"")
-        .arg("-H")
-        .arg("Sec-Ch-Ua-Mobile: ?0")
-        .arg("-H")
-        .arg(format!("Sec-Ch-Ua-Platform: {}", DEFAULT_PLATFORM))
         .arg("-H")
         .arg("Sec-Fetch-Dest: document")
         .arg("-H")
@@ -423,6 +450,14 @@ async fn fetch_via_curl(url: &str, referer: Option<&str>) -> anyhow::Result<Stri
         .arg("Sec-Fetch-Site: none")
         .arg("-H")
         .arg("Sec-Fetch-User: ?1");
+    if effective_ua.contains("Chrome/") || effective_ua.contains("Chromium/") || effective_ua.contains("Edg/") {
+        cmd.arg("-H")
+            .arg("Sec-Ch-Ua: \"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"")
+            .arg("-H")
+            .arg("Sec-Ch-Ua-Mobile: ?0")
+            .arg("-H")
+            .arg(format!("Sec-Ch-Ua-Platform: {}", DEFAULT_PLATFORM));
+    }
     if let Some(cookie) = lookup_domain_cookie(trimmed) {
         let clean_cookie = cookie.replace(['\r', '\n'], "");
         if !clean_cookie.is_empty() {
@@ -456,6 +491,141 @@ async fn fetch_via_curl(url: &str, referer: Option<&str>) -> anyhow::Result<Stri
     anyhow::bail!("curl fallback failed or returned non-success status");
 }
 
+fn parse_absolute_upload_date(raw: &str) -> Option<i64> {
+    if let Ok(ts) = raw.parse::<i64>() {
+        if ts > 0 {
+            return Some(if ts < 10_000_000_000 { ts * 1000 } else { ts });
+        }
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
+        return Some(dt.timestamp_millis());
+    }
+    for fmt in ["%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y/%m/%d %H:%M:%S"] {
+        if let Ok(ndt) = chrono::NaiveDateTime::parse_from_str(raw, fmt) {
+            return Some(ndt.and_utc().timestamp_millis());
+        }
+    }
+    let clean = raw.replace("st,", ",").replace("nd,", ",").replace("rd,", ",").replace("th,", ",");
+    for fmt in [
+        "%Y-%m-%d",
+        "%Y/%m/%d",
+        "%d/%m/%Y",
+        "%d.%m.%Y",
+        "%d-%m-%Y",
+        "%B %d, %Y",
+        "%b %d, %Y",
+        "%B %d %Y",
+        "%b %d %Y",
+        "%d %B %Y",
+        "%d %b %Y",
+        "%d %B, %Y",
+        "%d %b, %Y",
+    ] {
+        if let Ok(nd) = chrono::NaiveDate::parse_from_str(clean.trim(), fmt) {
+            if let Some(ndt) = nd.and_hms_opt(12, 0, 0) {
+                return Some(ndt.and_utc().timestamp_millis());
+            }
+        }
+    }
+    None
+}
+
+fn extract_first_positive_int(text: &str) -> Option<i64> {
+    let digits: String = text.chars().skip_while(|c| !c.is_ascii_digit()).take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<i64>().ok().filter(|&n| n > 0)
+}
+
+fn parse_relative_upload_date(lower: &str, now_ms: i64) -> Option<i64> {
+    if lower == "new"
+        || lower.contains("just now")
+        || lower.contains("moments ago")
+        || lower.contains("today")
+        || lower.contains("اليوم")
+        || lower.contains("الآن")
+        || lower.contains("منذ قليل")
+    {
+        return Some(now_ms);
+    }
+    if lower.contains("yesterday") || lower.contains("أمس") || lower.contains("البارحة") {
+        return Some(now_ms - 86_400_000);
+    }
+
+    let n = extract_first_positive_int(lower).unwrap_or_else(|| {
+        if lower.contains("ساعتين") || lower.contains("يومين") || lower.contains("أسبوعين") || lower.contains("اسبوعين") || lower.contains("شهرين") {
+            2
+        } else if lower.starts_with("a ") || lower.starts_with("an ") || lower.contains("منذ ") {
+            1
+        } else {
+            0
+        }
+    });
+    if n <= 0 {
+        return None;
+    }
+
+    let unit_ms = if lower.contains("sec") || lower.contains("ثاني") || lower.contains("ثوان") {
+        1_000
+    } else if lower.contains("min") || lower.contains("دقيق") || lower.contains("دقائق") {
+        60_000
+    } else if lower.contains("hour") || lower.contains("hr") || lower.contains("ساع") {
+        3_600_000
+    } else if lower.contains("day") || lower.contains("يوم") || lower.contains("أيام") || lower.contains("ايام") {
+        86_400_000
+    } else if lower.contains("week") || lower.contains("wk") || lower.contains("أسبوع") || lower.contains("اسبوع") || lower.contains("أسابيع") {
+        7 * 86_400_000
+    } else if lower.contains("month") || lower.contains("mo") || lower.contains("شهر") || lower.contains("أشهر") || lower.contains("اشهر") {
+        30 * 86_400_000
+    } else if lower.contains("year") || lower.contains("yr") || lower.contains("سنة") || lower.contains("سنوات") {
+        365 * 86_400_000
+    } else if lower.contains("ago") {
+        if lower.split_whitespace().any(|t| t == "s" || (t.ends_with('s') && t.trim_end_matches('s').chars().all(|c| c.is_ascii_digit()))) {
+            1_000
+        } else if lower.split_whitespace().any(|t| t == "m" || (t.ends_with('m') && t.trim_end_matches('m').chars().all(|c| c.is_ascii_digit()))) {
+            60_000
+        } else if lower.split_whitespace().any(|t| t == "h" || (t.ends_with('h') && t.trim_end_matches('h').chars().all(|c| c.is_ascii_digit()))) {
+            3_600_000
+        } else if lower.split_whitespace().any(|t| t == "d" || (t.ends_with('d') && t.trim_end_matches('d').chars().all(|c| c.is_ascii_digit()))) {
+            86_400_000
+        } else if lower.split_whitespace().any(|t| t == "w" || (t.ends_with('w') && t.trim_end_matches('w').chars().all(|c| c.is_ascii_digit()))) {
+            7 * 86_400_000
+        } else {
+            return None;
+        }
+    } else {
+        return None;
+    };
+    Some(now_ms - n * unit_ms)
+}
+
+/// Parses absolute or relative chapter release timestamps into Unix epoch milliseconds.
+pub fn parse_upload_date(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    parse_absolute_upload_date(trimmed).or_else(|| {
+        let lower = trimmed.to_ascii_lowercase();
+        parse_relative_upload_date(&lower, chrono::Utc::now().timestamp_millis())
+    })
+}
+
+/// Extracts a chapter upload timestamp from an anchor element or its parent row.
+pub fn extract_element_upload_date(anchor: ElementRef<'_>, date_sel: &Selector) -> Option<i64> {
+    let date_el = anchor.select(date_sel).next().or_else(|| {
+        anchor
+            .parent()
+            .and_then(ElementRef::wrap)
+            .and_then(|p| p.select(date_sel).next())
+    })?;
+    if let Some(dt) = date_el.value().attr("datetime") {
+        if let Some(ts) = parse_upload_date(dt) {
+            return Some(ts);
+        }
+    }
+    let text: String = date_el.text().collect();
+    parse_upload_date(&text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,5 +642,20 @@ mod tests {
         let resized = "https://example.com/wp-content/uploads/cover-150x225.jpg?resize=150,225";
         let norm = normalize_cover_url(resized);
         assert_eq!(norm, "https://example.com/wp-content/uploads/cover.jpg");
+    }
+
+    #[test]
+    fn test_parse_upload_date_formats() {
+        assert_eq!(
+            parse_upload_date("2026-12-06T10:00:00Z"),
+            Some(chrono::DateTime::parse_from_rfc3339("2026-12-06T10:00:00Z").unwrap().timestamp_millis())
+        );
+        assert!(parse_upload_date("December 6, 2026").is_some());
+        assert!(parse_upload_date("06.12.2026").is_some());
+        assert!(parse_upload_date("3 hours ago").is_some());
+        assert!(parse_upload_date("منذ يومين").is_some());
+        let fixed_now = 1_700_000_000_000i64;
+        assert_eq!(parse_relative_upload_date("yesterday", fixed_now), Some(fixed_now - 86_400_000));
+        assert_eq!(parse_relative_upload_date("2 days ago", fixed_now), Some(fixed_now - 2 * 86_400_000));
     }
 }

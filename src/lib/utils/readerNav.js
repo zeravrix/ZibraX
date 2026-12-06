@@ -205,3 +205,153 @@ export function computeDoubleSpreadSizes(entries, dimsMap, viewportWidth, viewpo
   out[entries[1].key] = { width: Math.round(targetH * r2), height: Math.round(targetH) };
   return out;
 }
+
+/**
+ * Shrinks cover width smoothly down to `minRatio` (60%) of `maxCardWidth`
+ * before reducing columns, keeping rows edge-to-edge without right-side gaps.
+ */
+export function computeCoverGridColumns(
+  containerWidth,
+  currentCols = 0,
+  { maxCardWidth = 190, minRatio = 0.6, gap = 20 } = {}
+) {
+  const width = Math.max(0, Number(containerWidth) || 0);
+  if (width <= 0) return Math.max(1, currentCols || 1);
+  const minCardWidth = maxCardWidth * minRatio;
+  const maxColsForMin = Math.max(1, Math.floor((width + gap) / (minCardWidth + gap)));
+  const minColsForMax = Math.max(1, Math.ceil((width + gap) / (maxCardWidth + gap)));
+
+  let cols = currentCols > 0 ? currentCols : minColsForMax;
+  if (cols < minColsForMax) {
+    cols = minColsForMax;
+  } else if (cols > maxColsForMin) {
+    cols = maxColsForMin;
+  }
+  return Math.max(1, cols);
+}
+
+/**
+ * Formats a chapter upload timestamp (ms) into Today, Yesterday, dd.mm, or Unknown.
+ */
+export function formatFeedDateGroup(timestampMs, nowMs = Date.now()) {
+  const ts = Number(timestampMs);
+  if (!Number.isFinite(ts) || ts <= 0) return 'Unknown';
+  const target = new Date(ts);
+  const now = new Date(nowMs);
+  const targetDay = new Date(target.getFullYear(), target.getMonth(), target.getDate()).getTime();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const diffDays = Math.round((today - targetDay) / 86_400_000);
+  if (diffDays <= 0) return 'Today';
+  if (diffDays === 1) return 'Yesterday';
+  const dd = String(target.getDate()).padStart(2, '0');
+  const mm = String(target.getMonth() + 1).padStart(2, '0');
+  return `${dd}.${mm}`;
+}
+
+/**
+ * Sorts feed items newest-first by chapter upload date and groups under date headers.
+ */
+export function groupFeedItemsByDate(items, nowMs = Date.now()) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const sorted = [...items].sort((a, b) => {
+    const da = Number(a?.chapter?.upload_date) || 0;
+    const db = Number(b?.chapter?.upload_date) || 0;
+    if (db !== da) return db - da;
+    return (Number(b?.cachedAt) || 0) - (Number(a?.cachedAt) || 0);
+  });
+
+  const groups = [];
+  const byLabel = new Map();
+  for (const item of sorted) {
+    const label = formatFeedDateGroup(item?.chapter?.upload_date, nowMs);
+    let group = byLabel.get(label);
+    if (!group) {
+      group = { label, items: [] };
+      byLabel.set(label, group);
+      groups.push(group);
+    }
+    group.items.push(item);
+  }
+  return groups;
+}
+
+/**
+ * Computes overall manga completion ratio (0..1), dropping below 1.0 whenever unread chapters exist.
+ */
+export function computeMangaProgressRatio(summary) {
+  if (!summary) return 0;
+  const total = Math.max(0, Number(summary.cached_chapter_count) || 0);
+  const read = Math.max(0, Number(summary.read_chapters) || 0);
+  const totalPages = Number(summary.total_pages) || 0;
+  const pageRatio = totalPages > 0 ? Math.min(1, ((Number(summary.page_index) || 0) + 1) / totalPages) : 0;
+
+  if (total > 0 && read > 0) {
+    if (read < total) {
+      return Math.max(0.01, Math.min(0.99, read / total));
+    }
+    if (total === 1 && totalPages > 0) {
+      return pageRatio;
+    }
+    if (totalPages > 0 && (Number(summary.page_index) || 0) + 1 < totalPages) {
+      return Math.max(0.01, Math.min(0.99, (total - 1 + pageRatio) / total));
+    }
+    return 1;
+  }
+  return pageRatio;
+}
+
+/**
+ * Computes visible slice bounds for a fixed-height virtualized chapter list.
+ */
+export function computeVirtualWindow(totalCount, scrollTop, viewportHeight, itemHeight = 56, overscan = 10) {
+  const count = Math.max(0, Number(totalCount) || 0);
+  const rowH = Math.max(24, Number(itemHeight) || 56);
+  const totalHeight = count * rowH;
+  if (count === 0) {
+    return { startIndex: 0, endIndex: 0, offsetTop: 0, totalHeight: 0 };
+  }
+  const top = Math.max(0, Number(scrollTop) || 0);
+  const vp = Math.max(rowH * 4, Number(viewportHeight) || 640);
+  const firstVisible = Math.floor(top / rowH);
+  const visibleCount = Math.ceil(vp / rowH);
+  const startIndex = Math.max(0, Math.min(count - 1, firstVisible - overscan));
+  const endIndex = Math.min(count, firstVisible + visibleCount + overscan);
+  return {
+    startIndex,
+    endIndex,
+    offsetTop: startIndex * rowH,
+    totalHeight,
+  };
+}
+
+/**
+ * Finds the best matching chapter index by exact/nearest chapter number or title substring.
+ */
+export function findChapterJumpIndex(chapters, rawQuery) {
+  if (!Array.isArray(chapters) || chapters.length === 0) return -1;
+  const q = String(rawQuery || '').trim();
+  if (!q) return -1;
+  const numMatch = q.match(/^(?:(?:ch(?:apter)?|ep(?:isode)?|فصل)\.?\s*)?(\d+(?:\.\d+)?)$/i);
+  if (numMatch) {
+    const target = Number(numMatch[1]);
+    const exact = chapters.findIndex((c) => Number(c?.number) === target);
+    if (exact >= 0) return exact;
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    for (let i = 0; i < chapters.length; i++) {
+      const n = Number(chapters[i]?.number);
+      if (Number.isFinite(n)) {
+        const dist = Math.abs(n - target);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = i;
+        }
+      }
+    }
+    if (bestIdx >= 0) return bestIdx;
+  }
+  const lower = q.toLowerCase();
+  const exactTitle = chapters.findIndex((c) => String(c?.title || '').trim().toLowerCase() === lower);
+  if (exactTitle >= 0) return exactTitle;
+  return chapters.findIndex((c) => String(c?.title || '').toLowerCase().includes(lower));
+}

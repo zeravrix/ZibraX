@@ -181,7 +181,7 @@
     height: 34px;
     border-radius: 50%;
     background: var(--z-accent);
-    color: #ffffff;
+    color: var(--z-accent-fg, #ffffff);
     border: none;
     display: flex;
     align-items: center;

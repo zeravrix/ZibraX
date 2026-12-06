@@ -35,7 +35,7 @@
         <button
           class="rail-item"
           class:active={appState.currentScreen === item.id}
-          on:click={() => navigate(item.id)}
+          on:click={() => navigate(item.id, item.id === 'explore' ? { resetExplore: true } : {})}
           title={!appState.railExpanded ? item.label : undefined}
         >
           <div class="icon-wrap">

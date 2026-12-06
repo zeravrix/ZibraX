@@ -107,75 +107,45 @@
     if (unlistenStatus) unlistenStatus();
   });
 
-  $: stepIndex =
-    cfState === 'solved' ? 3 :
-    cfState === 'verifying' ? 2 :
-    cfState === 'opening' ? 1 : 0;
+  $: statusTitle =
+    cfState === 'solved' ? 'Session verified' :
+    cfState === 'verifying' ? 'Syncing session cookies...' :
+    cfState === 'opening' ? 'Complete the check in Z Browser' :
+    cfState === 'failed' ? 'Verification incomplete' :
+    cfState === 'cancelled' ? 'Verification cancelled' :
+    'Source verification required';
 </script>
 
 <div class="cf-gate" class:modal-panel={modal}>
   {#if modal && onClose}
     <button type="button" class="cf-close-btn" on:click={onClose} title="Close">
-      <X size={18} />
+      <X size={16} />
     </button>
   {/if}
 
-  <div class="cf-badge-ring" class:is-solved={cfState === 'solved'} class:is-failed={cfState === 'failed' || cfState === 'cancelled'}>
-    {#if cfState === 'opening' || cfState === 'verifying'}
-      <Loader2 size={36} class="cf-spin" />
-    {:else if cfState === 'solved'}
-      <CheckCircle2 size={36} />
-    {:else if cfState === 'failed' || cfState === 'cancelled'}
-      <AlertTriangle size={36} />
-    {:else}
-      <ShieldAlert size={36} />
-    {/if}
+  <div class="cf-head">
+    <span class="cf-icon" class:is-solved={cfState === 'solved'} class:is-failed={cfState === 'failed' || cfState === 'cancelled'}>
+      {#if cfState === 'opening' || cfState === 'verifying'}
+        <Loader2 size={18} class="cf-spin" />
+      {:else if cfState === 'solved'}
+        <CheckCircle2 size={18} />
+      {:else if cfState === 'failed' || cfState === 'cancelled'}
+        <AlertTriangle size={18} />
+      {:else}
+        <ShieldAlert size={18} />
+      {/if}
+    </span>
+    <div class="cf-head-text">
+      <h2 class="cf-title">{statusTitle}</h2>
+      <p class="cf-desc">
+        {statusMessage || `${sourceName} blocked direct requests. Pass the check once in Z Browser to sync cookies.`}
+      </p>
+    </div>
   </div>
-
-  <h2 class="cf-title">
-    {#if cfState === 'solved'}
-      Verification Complete
-    {:else if cfState === 'verifying'}
-      Syncing Session Cookies...
-    {:else if cfState === 'opening'}
-      Waiting for Z Browser Check
-    {:else if cfState === 'failed'}
-      Verification Incomplete
-    {:else if cfState === 'cancelled'}
-      Verification Cancelled
-    {:else}
-      Cloudflare Verification Required
-    {/if}
-  </h2>
-
-  <p class="cf-desc">
-    {#if statusMessage}
-      {statusMessage}
-    {:else}
-      <strong>{sourceName}</strong> is protected by a Cloudflare challenge. Complete the check once in Z Browser to sync your session cookies.
-    {/if}
-  </p>
 
   {#if errorMessage && cfState === 'idle'}
     <p class="cf-err-hint">{errorMessage}</p>
   {/if}
-
-  <div class="cf-steps" aria-label="Verification progress">
-    <div class="cf-step" class:done={stepIndex >= 1}>
-      <span class="step-dot">1</span>
-      <span>Open Z Browser</span>
-    </div>
-    <div class="cf-step-line" class:done={stepIndex >= 2}></div>
-    <div class="cf-step" class:done={stepIndex >= 2}>
-      <span class="step-dot">2</span>
-      <span>Verify Check</span>
-    </div>
-    <div class="cf-step-line" class:done={stepIndex >= 3}></div>
-    <div class="cf-step" class:done={stepIndex >= 3}>
-      <span class="step-dot">3</span>
-      <span>Sync & Load</span>
-    </div>
-  </div>
 
   <div class="cf-actions">
     <button
@@ -184,34 +154,34 @@
       on:click={startVerification}
       disabled={cfState === 'opening' || cfState === 'verifying'}
     >
-      <ShieldAlert size={16} />
-      <span>{cfState === 'opening' || cfState === 'verifying' ? 'Verifying...' : 'Pass Cloudflare (Z Browser)'}</span>
+      <ShieldAlert size={15} />
+      <span>{cfState === 'opening' || cfState === 'verifying' ? 'Waiting for browser...' : 'Verify in Z Browser'}</span>
     </button>
 
     {#if onRetry}
       <button type="button" class="cf-btn secondary" on:click={onRetry}>
-        <RefreshCw size={15} />
+        <RefreshCw size={14} />
         <span>Retry</span>
       </button>
     {/if}
+
+    <button type="button" class="cf-manual-toggle" on:click={() => (showManual = !showManual)}>
+      <KeyRound size={13} />
+      <span>{showManual ? 'Hide Cookie Input' : 'Paste Cookie'}</span>
+    </button>
   </div>
 
   {#if attemptCount >= 2 && cfState !== 'solved'}
     <p class="cf-loop-note">
-      If this site uses strict TLS/Turnstile binding that rejects automated replay, paste your browser <code>cf_clearance</code> cookie below.
+      Strict Turnstile checks can bind to browser TLS. Open the site in your browser and paste its <code>cf_clearance</code> cookie if loops persist.
     </p>
   {/if}
-
-  <button type="button" class="cf-manual-toggle" on:click={() => (showManual = !showManual)}>
-    <KeyRound size={13} />
-    <span>{showManual ? 'Hide Manual Cookie Fallback' : 'Manual Cookie Fallback'}</span>
-  </button>
 
   {#if showManual}
     <div class="cf-manual-box">
       <textarea
         bind:value={cookieInput}
-        rows="3"
+        rows="2"
         placeholder="cf_clearance=...; __cf_bm=..."
         class="cf-cookie-input"
       ></textarea>
@@ -226,66 +196,78 @@
 <style>
   .cf-gate {
     position: relative;
-    max-width: 520px;
+    max-width: 460px;
     width: 100%;
-    margin: var(--z-space-8) auto;
-    padding: var(--z-space-6);
+    margin: var(--z-space-6) auto;
+    padding: var(--z-space-5);
     background: var(--z-surface);
     border: 1px solid var(--z-border);
-    border-radius: var(--z-radius-xl);
+    border-radius: var(--z-radius-lg);
     box-shadow: var(--z-shadow-card);
     display: flex;
     flex-direction: column;
-    align-items: center;
-    text-align: center;
     gap: var(--z-space-3);
   }
 
   .cf-gate.modal-panel {
     margin: 0;
-    background: var(--z-surface);
     border-color: var(--z-border-hover);
   }
 
   .cf-close-btn {
     position: absolute;
-    top: var(--z-space-3);
-    right: var(--z-space-3);
-    width: 32px;
-    height: 32px;
-    border-radius: var(--z-radius-full);
+    top: 12px;
+    right: 12px;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--z-radius-sm);
     display: flex;
     align-items: center;
     justify-content: center;
     color: var(--z-text-muted);
-    background: var(--z-surface-raised);
+    background: transparent;
   }
 
   .cf-close-btn:hover {
     color: var(--z-text);
-    background: var(--z-surface-hover);
+    background: var(--z-surface-raised);
   }
 
-  .cf-badge-ring {
-    width: 68px;
-    height: 68px;
-    border-radius: var(--z-radius-full);
-    background: var(--z-accent-muted);
-    color: var(--z-accent);
+  .cf-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding-right: 28px;
+  }
+
+  .cf-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: var(--z-radius-md);
+    background: var(--z-surface-raised);
+    border: 1px solid var(--z-border);
+    color: var(--z-text);
     display: flex;
     align-items: center;
     justify-content: center;
-    border: 1px solid var(--z-border-hover);
+    flex-shrink: 0;
   }
 
-  .cf-badge-ring.is-solved {
-    background: rgba(34, 197, 94, 0.16);
+  .cf-icon.is-solved {
     color: #22c55e;
+    border-color: rgba(34, 197, 94, 0.35);
   }
 
-  .cf-badge-ring.is-failed {
-    background: rgba(245, 158, 11, 0.16);
+  .cf-icon.is-failed {
     color: #f59e0b;
+    border-color: rgba(245, 158, 11, 0.35);
+  }
+
+  .cf-head-text {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
   }
 
   :global(.cf-spin) {
@@ -298,17 +280,16 @@
 
   .cf-title {
     margin: 0;
-    font-size: var(--z-text-xl);
+    font-size: var(--z-text-base);
     font-weight: 700;
     color: var(--z-text);
   }
 
   .cf-desc {
     margin: 0;
-    font-size: var(--z-text-sm);
+    font-size: var(--z-text-xs);
     color: var(--z-text-muted);
     line-height: 1.5;
-    max-width: 44ch;
   }
 
   .cf-err-hint {
@@ -316,79 +297,30 @@
     padding: 6px 10px;
     border-radius: var(--z-radius-sm);
     background: var(--z-surface-raised);
+    border: 1px solid var(--z-border);
     color: var(--z-text-muted);
     font-size: var(--z-text-xs);
     font-family: var(--z-font-mono);
     word-break: break-word;
-    max-width: 100%;
-  }
-
-  .cf-steps {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin: var(--z-space-1) 0;
-    font-size: var(--z-text-xs);
-    color: var(--z-text-muted);
-  }
-
-  .cf-step {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .cf-step.done {
-    color: var(--z-text);
-    font-weight: 600;
-  }
-
-  .step-dot {
-    width: 20px;
-    height: 20px;
-    border-radius: var(--z-radius-full);
-    background: var(--z-surface-raised);
-    border: 1px solid var(--z-border);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 11px;
-  }
-
-  .cf-step.done .step-dot {
-    background: var(--z-accent);
-    border-color: var(--z-accent);
-    color: var(--z-accent-fg, #fff);
-  }
-
-  .cf-step-line {
-    width: 22px;
-    height: 2px;
-    background: var(--z-border);
-  }
-
-  .cf-step-line.done {
-    background: var(--z-accent);
   }
 
   .cf-actions {
     display: flex;
     flex-wrap: wrap;
-    justify-content: center;
+    align-items: center;
     gap: var(--z-space-2);
-    margin-top: var(--z-space-1);
   }
 
   .cf-btn {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    padding: 10px 16px;
+    gap: 6px;
+    padding: 8px 14px;
     border-radius: var(--z-radius-md);
-    font-size: var(--z-text-sm);
+    font-size: var(--z-text-xs);
     font-weight: 600;
     cursor: pointer;
-    transition: transform var(--z-duration-fast) var(--z-ease-out), opacity var(--z-duration-fast);
+    transition: opacity var(--z-duration-fast);
   }
 
   .cf-btn:disabled {
@@ -398,7 +330,7 @@
 
   .cf-btn.primary {
     background: var(--z-accent);
-    color: var(--z-accent-fg, #fff);
+    color: var(--z-accent-fg, #ffffff);
   }
 
   .cf-btn.secondary {
@@ -409,20 +341,20 @@
 
   .cf-btn.small {
     padding: 6px 12px;
-    font-size: var(--z-text-xs);
   }
 
   .cf-loop-note {
     margin: 0;
     font-size: var(--z-text-xs);
     color: #f59e0b;
-    max-width: 46ch;
+    line-height: 1.4;
   }
 
   .cf-manual-toggle {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
+    margin-left: auto;
     font-size: var(--z-text-xs);
     color: var(--z-text-muted);
     background: transparent;
@@ -434,7 +366,6 @@
   }
 
   .cf-manual-box {
-    width: 100%;
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -442,7 +373,7 @@
 
   .cf-cookie-input {
     width: 100%;
-    padding: 10px;
+    padding: 8px 10px;
     border-radius: var(--z-radius-md);
     background: var(--z-bg);
     color: var(--z-text);

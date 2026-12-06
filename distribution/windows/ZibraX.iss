@@ -1,5 +1,5 @@
 #define MyAppName "ZibraX"
-#define MyAppVersion "2.3.0"
+#define MyAppVersion "2.3.1"
 #define MyAppPublisher "ZERAVRIX"
 #define MyAppURL "https://zeravrix.dev"
 #define MyAppExeName "zibra-desktop.exe"
@@ -26,7 +26,7 @@ UninstallDisplayName={#MyAppName}
 UninstallDisplayIcon={app}\{#MyAppExeName}
 SetupIconFile=..\..\src-tauri\icons\icon.ico
 DisableProgramGroupPage=yes
-VersionInfoVersion=2.3.0.0
+VersionInfoVersion=2.3.1.0
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

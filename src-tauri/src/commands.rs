@@ -6,7 +6,7 @@ use std::path::Path;
 use tauri::State;
 use zibra_core::{
     detect_image_ext, AppSettings, BackupManager, CatalogSortMode, Chapter, DownloadStatus,
-    DownloadedChapter, Manga, MangaPage, ReadingProgress, SourceTag, DEFAULT_USER_AGENT,
+    DownloadedChapter, Manga, MangaPage, ReadingProgress, SourceTag,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -306,7 +306,20 @@ pub async fn get_chapters(
         return Err("NSFW content is disabled in Settings".to_string());
     }
 
-    src.chapters(&manga).await.map_err(|e| e.to_string())
+    let chapters = src.chapters(&manga).await.map_err(|e| e.to_string())?;
+    if !chapters.is_empty() {
+        state
+            .library
+            .update_cached_chapter_count(&manga.id, chapters.len() as u32);
+    }
+    Ok(chapters)
+}
+
+#[tauri::command]
+pub async fn get_progress_summaries(
+    state: State<'_, AppState>,
+) -> Result<HashMap<String, zibra_core::MangaProgressSummary>, String> {
+    Ok(state.library.progress_summaries())
 }
 
 #[tauri::command]
@@ -683,6 +696,155 @@ pub fn save_source_cookies_inner(
     Ok(trimmed_cookie)
 }
 
+fn save_source_user_agent(
+    state: &AppState,
+    source_id: &str,
+    user_agent: &str,
+    base_url: Option<&str>,
+) {
+    let trimmed_ua = user_agent.trim();
+    if trimmed_ua.is_empty() {
+        return;
+    }
+    let _ = state.settings_store.update(|s| {
+        s.custom_source_user_agents
+            .insert(source_id.to_string(), trimmed_ua.to_string());
+    });
+    if let Some(url_or_host) = base_url {
+        zibra_sources::extractor::set_domain_user_agent(url_or_host, trimmed_ua);
+    } else if let Some(src) = state.registry().get(source_id) {
+        zibra_sources::extractor::set_domain_user_agent(src.base_url(), trimmed_ua);
+    } else {
+        zibra_sources::extractor::set_domain_user_agent(source_id, trimmed_ua);
+    }
+}
+
+fn collect_webview_cookies(
+    win: &tauri::WebviewWindow,
+    base_url: &url::Url,
+    doc_cookie_str: &str,
+) -> (String, bool) {
+    let mut merged: HashMap<String, String> = HashMap::new();
+    for part in doc_cookie_str.split(';') {
+        if let Some((k, v)) = part.trim().split_once('=') {
+            if !k.trim().is_empty() && !v.trim().is_empty() {
+                merged.insert(k.trim().to_string(), v.trim().to_string());
+            }
+        }
+    }
+
+    let base_host = base_url.host_str().unwrap_or_default();
+    if let Ok(url_cookies) = win.cookies_for_url(base_url.clone()) {
+        for c in url_cookies {
+            if !c.name().is_empty() && !c.value().is_empty() {
+                merged.insert(c.name().to_string(), c.value().to_string());
+            }
+        }
+    }
+    if let Ok(all_cookies) = win.cookies() {
+        for c in all_cookies {
+            let dom = c.domain().unwrap_or("");
+            if (dom.is_empty() || cookie_domain_matches(dom, base_host))
+                && !c.name().is_empty()
+                && !c.value().is_empty()
+            {
+                merged.insert(c.name().to_string(), c.value().to_string());
+            }
+        }
+    }
+
+    let has_clearance = merged.keys().any(|k| k == "cf_clearance");
+    let header = merged
+        .into_iter()
+        .map(|(k, v)| format!("{}={}", k, v))
+        .collect::<Vec<_>>()
+        .join("; ");
+    (header, has_clearance)
+}
+
+fn finalize_solver_session(app_h: &tauri::AppHandle, doc_cookie_str: &str, user_agent: &str) {
+    use tauri::{Emitter, Manager};
+    let state = app_h.state::<AppState>();
+    let Some((s_id, b_url)) = state.active_cf_target.write().take() else {
+        if let Some(win) = app_h.get_webview_window("cloudflare-solver") {
+            let _ = win.close();
+        }
+        return;
+    };
+
+    let _ = app_h.emit("cloudflare-status", serde_json::json!({
+        "source_id": s_id,
+        "status": "verifying",
+        "message": "Extracting session cookies...",
+    }));
+
+    let combined_cookie = if let (Some(win), Ok(parsed_base)) = (
+        app_h.get_webview_window("cloudflare-solver"),
+        b_url.parse::<url::Url>(),
+    ) {
+        collect_webview_cookies(&win, &parsed_base, doc_cookie_str).0
+    } else {
+        doc_cookie_str.trim().to_string()
+    };
+
+    save_source_user_agent(&state, &s_id, user_agent, Some(&b_url));
+    let saved = save_source_cookies_inner(&state, &s_id, &combined_cookie, Some(&b_url))
+        .unwrap_or_default();
+
+    if let Some(win) = app_h.get_webview_window("cloudflare-solver") {
+        let _ = win.close();
+    }
+
+    let status = if saved.is_empty() { "failed" } else { "solved" };
+    let msg = if saved.is_empty() {
+        "No session cookie obtained. Try solving the check manually or paste cookie header."
+    } else {
+        "Session verified. Retrying source..."
+    };
+    let _ = app_h.emit("cloudflare-status", serde_json::json!({
+        "source_id": s_id,
+        "status": status,
+        "cookies": saved,
+        "message": msg,
+    }));
+    let _ = app_h.emit("cloudflare-solved", serde_json::json!({
+        "source_id": s_id,
+        "cookies": saved,
+    }));
+}
+
+fn spawn_cf_cookie_poller(app_handle: tauri::AppHandle, parsed_url: url::Url) {
+    use tauri::Manager;
+    tauri::async_runtime::spawn(async move {
+        let mut clearance_ticks: u8 = 0;
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+            if app_handle.state::<AppState>().active_cf_target.read().is_none() {
+                break;
+            }
+            let Some(win) = app_handle.get_webview_window("cloudflare-solver") else {
+                break;
+            };
+            let (_, has_clearance) = collect_webview_cookies(&win, &parsed_url, "");
+            if has_clearance {
+                clearance_ticks = clearance_ticks.saturating_add(1);
+                if clearance_ticks >= 2 {
+                    let _ = win.eval(
+                        "window.location.href='https://zibra.local/sync-cf?c='+encodeURIComponent(document.cookie||'')+'&ua='+encodeURIComponent(navigator.userAgent||'');",
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                    if app_handle.state::<AppState>().active_cf_target.read().is_some() {
+                        finalize_solver_session(&app_handle, "", "");
+                    }
+                    break;
+                }
+            } else {
+                clearance_ticks = 0;
+            }
+        }
+    });
+}
+
 #[tauri::command]
 pub async fn open_cloudflare_solver(
     app: tauri::AppHandle,
@@ -700,7 +862,7 @@ pub async fn open_cloudflare_solver(
         parsed_url.host_str().unwrap_or("unknown").to_string()
     });
     let base_url_str = parsed_url.to_string();
-    *app.state::<AppState>().active_cf_target.write() = Some((src_id.clone(), base_url_str.clone()));
+    *app.state::<AppState>().active_cf_target.write() = Some((src_id.clone(), base_url_str));
     let _ = app.emit("cloudflare-status", serde_json::json!({
         "source_id": src_id,
         "status": "opening",
@@ -710,7 +872,8 @@ pub async fn open_cloudflare_solver(
     if let Some(window) = app.get_webview_window("cloudflare-solver") {
         let _ = window.show();
         let _ = window.set_focus();
-        let _ = window.navigate(parsed_url);
+        let _ = window.navigate(parsed_url.clone());
+        spawn_cf_cookie_poller(app, parsed_url);
         return Ok(());
     }
 
@@ -738,7 +901,7 @@ pub async fn open_cloudflare_solver(
 
                 const statusText = document.createElement('span');
                 statusText.id = 'zibra-cf-status';
-                statusText.innerText = isChallengePage() ? 'Solving Verification...' : 'Site Ready';
+                statusText.innerText = isChallengePage() ? 'Waiting for Verification...' : 'Page Loaded';
                 statusText.style.cssText = 'font-weight:600;color:#d4d4d8;letter-spacing:0.2px;';
 
                 const reloadBtn = document.createElement('button');
@@ -759,9 +922,10 @@ pub async fn open_cloudflare_solver(
                     syncBtn.innerText = auto ? 'Verified — Syncing' : 'Syncing...';
                     syncBtn.style.background = '#10b981';
                     const c = document.cookie || '';
+                    const ua = navigator.userAgent || '';
                     setTimeout(() => {
-                        window.location.href = 'https://zibra.local/sync-cf?c=' + encodeURIComponent(c);
-                    }, 350);
+                        window.location.href = 'https://zibra.local/sync-cf?c=' + encodeURIComponent(c) + '&ua=' + encodeURIComponent(ua);
+                    }, 200);
                 }
 
                 syncBtn.onclick = () => doSync(false);
@@ -772,20 +936,11 @@ pub async fn open_cloudflare_solver(
                 const target = document.body || document.documentElement;
                 if (target) target.appendChild(pill);
 
-                let stableTicks = 0;
                 const watcher = setInterval(() => {
                     if (synced) { clearInterval(watcher); return; }
-                    if (isChallengePage()) {
-                        stableTicks = 0;
-                        statusText.innerText = 'Waiting for Check...';
-                    } else if (document.readyState === 'complete' && (document.body?.innerText?.trim()?.length || 0) > 40) {
-                        stableTicks += 1;
-                        statusText.innerText = 'Passed — Ready';
-                        if (stableTicks >= 2 && document.cookie.includes('cf_clearance')) {
-                            clearInterval(watcher);
-                            doSync(true);
-                        }
-                    }
+                    statusText.innerText = isChallengePage()
+                        ? 'Waiting for Verification...'
+                        : 'Site Ready — Click Sync & Close';
                 }, 900);
             }
 
@@ -801,88 +956,22 @@ pub async fn open_cloudflare_solver(
     let win = tauri::WebviewWindowBuilder::new(
         &app,
         "cloudflare-solver",
-        tauri::WebviewUrl::External(parsed_url),
+        tauri::WebviewUrl::External(parsed_url.clone()),
     )
     .title(win_title)
     .inner_size(540.0, 720.0)
     .center()
     .resizable(true)
-    .user_agent(DEFAULT_USER_AGENT)
     .initialization_script(init_script)
     .on_navigation(move |nav_url| {
         if nav_url.host_str() == Some("zibra.local") && nav_url.path() == "/sync-cf" {
             let pairs: HashMap<_, _> = nav_url.query_pairs().into_owned().collect();
             let doc_cookie_str = pairs.get("c").cloned().unwrap_or_default();
+            let user_agent = pairs.get("ua").cloned().unwrap_or_default();
             let app_h = app_handle.clone();
 
             tauri::async_runtime::spawn(async move {
-                let state = app_h.state::<AppState>();
-                let Some((s_id, b_url)) = state.active_cf_target.write().take() else {
-                    if let Some(win) = app_h.get_webview_window("cloudflare-solver") {
-                        let _ = win.close();
-                    }
-                    return;
-                };
-
-                let _ = app_h.emit("cloudflare-status", serde_json::json!({
-                    "source_id": s_id,
-                    "status": "verifying",
-                    "message": "Extracting session cookies...",
-                }));
-
-                let mut merged: HashMap<String, String> = HashMap::new();
-                for part in doc_cookie_str.split(';') {
-                    if let Some((k, v)) = part.trim().split_once('=') {
-                        if !k.trim().is_empty() && !v.trim().is_empty() {
-                            merged.insert(k.trim().to_string(), v.trim().to_string());
-                        }
-                    }
-                }
-                if let Some(win) = app_h.get_webview_window("cloudflare-solver") {
-                    let base_host = b_url
-                        .parse::<url::Url>()
-                        .ok()
-                        .and_then(|u| u.host_str().map(String::from))
-                        .unwrap_or_default();
-                    if let Ok(all_cookies) = win.cookies() {
-                        for c in all_cookies {
-                            let dom = c.domain().unwrap_or("");
-                            if (dom.is_empty() || cookie_domain_matches(dom, &base_host))
-                                && !c.name().is_empty()
-                                && !c.value().is_empty()
-                            {
-                                merged.insert(c.name().to_string(), c.value().to_string());
-                            }
-                        }
-                    }
-                }
-                let combined_cookie = merged
-                    .into_iter()
-                    .map(|(k, v)| format!("{}={}", k, v))
-                    .collect::<Vec<_>>()
-                    .join("; ");
-
-                let saved = save_source_cookies_inner(&state, &s_id, &combined_cookie, Some(&b_url))
-                    .unwrap_or_default();
-                if let Some(win) = app_h.get_webview_window("cloudflare-solver") {
-                    let _ = win.close();
-                }
-                let status = if saved.is_empty() { "failed" } else { "solved" };
-                let msg = if saved.is_empty() {
-                    "No session cookie obtained. Try solving the check manually or paste cookie header."
-                } else {
-                    "Session verified. Retrying source..."
-                };
-                let _ = app_h.emit("cloudflare-status", serde_json::json!({
-                    "source_id": s_id,
-                    "status": status,
-                    "cookies": saved,
-                    "message": msg,
-                }));
-                let _ = app_h.emit("cloudflare-solved", serde_json::json!({
-                    "source_id": s_id,
-                    "cookies": saved,
-                }));
+                finalize_solver_session(&app_h, &doc_cookie_str, &user_agent);
             });
             return false;
         }
@@ -908,6 +997,7 @@ pub async fn open_cloudflare_solver(
         }
     });
 
+    spawn_cf_cookie_poller(app, parsed_url);
     Ok(())
 }
 
@@ -930,6 +1020,7 @@ pub async fn clear_source_cookies(
         .settings_store
         .update(|s| {
             s.custom_source_cookies.remove(&source_id);
+            s.custom_source_user_agents.remove(&source_id);
         })
         .map_err(|e| e.to_string())?;
     if let Some(src) = state.registry().get(&source_id) {
@@ -947,6 +1038,21 @@ pub async fn get_source_cookies(
 ) -> Result<String, String> {
     let settings = state.settings_store.load();
     Ok(settings.custom_source_cookies.get(&source_id).cloned().unwrap_or_default())
+}
+
+#[tauri::command]
+pub async fn get_cached_feed(
+    state: State<'_, AppState>,
+) -> Result<Vec<zibra_core::FeedCacheEntry>, String> {
+    Ok(state.library.list_feed_cache())
+}
+
+#[tauri::command]
+pub async fn save_feed_cache(
+    state: State<'_, AppState>,
+    entries: Vec<zibra_core::FeedCacheEntry>,
+) -> Result<(), String> {
+    state.library.upsert_feed_cache(&entries).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

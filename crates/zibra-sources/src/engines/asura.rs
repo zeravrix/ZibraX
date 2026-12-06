@@ -1,4 +1,6 @@
-use crate::extractor::{is_cloudflare_challenge, lookup_domain_cookie, HostUnavailable};
+use crate::extractor::{
+    apply_session_headers, is_cloudflare_challenge, lookup_domain_cookie, HostUnavailable,
+};
 use crate::{MangaPageResult, Source};
 use async_trait::async_trait;
 use scraper::Html;
@@ -24,14 +26,14 @@ impl AsuraSource {
 
     async fn api_get(&self, path: &str) -> anyhow::Result<Value> {
         let url = format!("{}{}", API_BASE, path);
-        let mut req = self
-            .client
-            .get(&url)
+        let mut req = apply_session_headers(self.client.get(&url), &url, false)
             .header("Accept", "application/json")
             .header("Origin", &self.base_url)
             .header("Referer", format!("{}/", self.base_url));
-        if let Some(cookie) = lookup_domain_cookie(&url).or_else(|| lookup_domain_cookie(&self.base_url)) {
-            req = req.header("Cookie", cookie);
+        if lookup_domain_cookie(&url).is_none() {
+            if let Some(cookie) = lookup_domain_cookie(&self.base_url) {
+                req = req.header("Cookie", cookie);
+            }
         }
         let resp = req.send().await.map_err(|e| {
             if e.is_connect() || e.is_timeout() {
@@ -172,7 +174,7 @@ impl Source for AsuraSource {
     }
 
     async fn latest(&self, page: u32) -> anyhow::Result<MangaPageResult> {
-        self.fetch_series_list(page, None, None).await
+        self.fetch_series_list(page, Some("updated"), None).await
     }
 
     async fn search(&self, page: u32, query: &str) -> anyhow::Result<MangaPageResult> {

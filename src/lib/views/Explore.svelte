@@ -1,5 +1,5 @@
 <script>
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, tick } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
   import CoverGrid from '../components/CoverGrid.svelte';
@@ -36,6 +36,9 @@
   let unlistenCf = null;
   let scrollContainer;
   let browseBodyEl;
+  let outerScrollTop = 0;
+  let browseScrollTop = 0;
+  let seenResetSeq = appState.exploreResetSeq;
   let sentinelEl;
   let sentinelObserver = null;
   let browseReqToken = 0;
@@ -306,6 +309,7 @@
 
   function handleScroll(e) {
     const { scrollTop, scrollHeight, clientHeight } = e.target;
+    outerScrollTop = scrollTop;
     if (viewMode === 'catalog') {
       if (scrollTop + clientHeight >= scrollHeight - 450) {
         if (catalogDisplayLimit < filteredCatalogSources.length) {
@@ -356,7 +360,50 @@
     return s.name.toLowerCase().includes(q) || s.base_url.toLowerCase().includes(q) || s.language.toLowerCase().includes(q);
   });
 
+  $: if (appState.exploreResetSeq !== seenResetSeq) {
+    seenResetSeq = appState.exploreResetSeq;
+    viewMode = initialMode;
+    selectedSource = null;
+    mangaList = [];
+    loadError = null;
+    cloudflareNeeded = false;
+    inSourceSearch = '';
+    clearPinnedSearch();
+    outerScrollTop = 0;
+    browseScrollTop = 0;
+  }
+
   onMount(async () => {
+    const saved = appState.exploreState;
+    if (saved) {
+      viewMode = saved.viewMode || initialMode;
+      browseReturnMode = saved.browseReturnMode || 'pinned';
+      selectedSource = saved.selectedSource || null;
+      activeTab = saved.activeTab || 'latest';
+      inSourceSearch = saved.inSourceSearch || '';
+      mangaList = Array.isArray(saved.mangaList) ? saved.mangaList : [];
+      currentPage = saved.currentPage || 1;
+      hasNextPage = saved.hasNextPage ?? true;
+      loadError = saved.loadError ?? null;
+      cloudflareNeeded = Boolean(saved.cloudflareNeeded);
+      sourceCatalogSearch = saved.sourceCatalogSearch || '';
+      selectedLang = saved.selectedLang || 'ALL';
+      pinnedManhwaQuery = saved.pinnedManhwaQuery || '';
+      globalSearchResults = Array.isArray(saved.globalSearchResults) ? saved.globalSearchResults : [];
+      globalSearchDone = Boolean(saved.globalSearchDone);
+      outerScrollTop = saved.outerScrollTop || 0;
+      browseScrollTop = saved.browseScrollTop || 0;
+      await tick();
+      if (viewMode === 'browse' && browseBodyEl) {
+        browseBodyEl.scrollTop = browseScrollTop;
+        if (selectedSource && mangaList.length === 0 && !loadError && !cloudflareNeeded) {
+          loadMangas(currentPage, false);
+        }
+      } else if (scrollContainer) {
+        scrollContainer.scrollTop = outerScrollTop;
+      }
+    }
+
     if (!appState.settings) {
       await loadSettings();
     }
@@ -377,6 +424,27 @@
   });
 
   onDestroy(() => {
+    if (appState.currentScreen === 'details' || appState.currentScreen === 'reader') {
+      appState.exploreState = plainSnapshot({
+        viewMode,
+        browseReturnMode,
+        selectedSource,
+        activeTab,
+        inSourceSearch,
+        mangaList,
+        currentPage,
+        hasNextPage,
+        loadError,
+        cloudflareNeeded,
+        sourceCatalogSearch,
+        selectedLang,
+        pinnedManhwaQuery,
+        globalSearchResults,
+        globalSearchDone,
+        outerScrollTop,
+        browseScrollTop,
+      });
+    }
     if (unlistenCf) unlistenCf();
     if (sentinelObserver) sentinelObserver.disconnect();
   });
@@ -607,7 +675,7 @@
   {:else if viewMode === 'browse'}
     <header class="browse-header">
       <div class="browse-left">
-        <button class="back-round-btn" on:click={() => (viewMode = browseReturnMode)} title="Back to sources">
+        <button class="back-round-btn" on:click={() => { viewMode = browseReturnMode; appState.exploreState = null; }} title="Back to sources">
           <ArrowLeft size={18} />
         </button>
 
@@ -661,7 +729,7 @@
       </div>
     </header>
 
-    <div class="browse-body" bind:this={browseBodyEl}>
+    <div class="browse-body" bind:this={browseBodyEl} on:scroll={(e) => (browseScrollTop = e.currentTarget.scrollTop)}>
       {#if loading}
         <div class="loading-state">
           <div class="spinner"></div>
@@ -796,14 +864,14 @@
   .catalog-mini-btn:hover {
     background: var(--z-accent);
     border-color: var(--z-accent);
-    color: #ffffff;
+    color: var(--z-accent-fg, #ffffff);
     transform: translateY(-2px);
     box-shadow: 0 4px 16px var(--z-accent-glow);
   }
 
   .catalog-badge {
     background: var(--z-accent);
-    color: #ffffff;
+    color: var(--z-accent-fg, #ffffff);
     font-size: 10px;
     font-weight: 700;
     padding: 1px 6px;
@@ -1001,7 +1069,7 @@
   .lang-pill.active {
     background: var(--z-accent);
     border-color: var(--z-accent);
-    color: #ffffff;
+    color: var(--z-accent-fg, #ffffff);
     box-shadow: 0 2px 10px var(--z-accent-glow);
   }
 
@@ -1059,7 +1127,7 @@
   .load-more-btn:hover {
     background: var(--z-accent);
     border-color: var(--z-accent);
-    color: #ffffff;
+    color: var(--z-accent-fg, #ffffff);
     transform: translateY(-2px);
     box-shadow: 0 8px 24px var(--z-accent-glow);
   }
@@ -1280,7 +1348,7 @@
 
   .segment-opt.active {
     background: var(--z-accent);
-    color: #ffffff;
+    color: var(--z-accent-fg, #ffffff);
     box-shadow: 0 2px 8px var(--z-accent-glow);
   }
 

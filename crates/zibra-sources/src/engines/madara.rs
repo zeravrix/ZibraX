@@ -1,13 +1,14 @@
 use crate::extractor::{
-    extract_best_image_url, extract_chapter_pages, fetch_html_resilient, is_cloudflare_challenge,
-    is_host_unavailable, lookup_domain_cookie, parse_chapter_number, resolve_url, HostUnavailable,
+    apply_session_headers, extract_best_image_url, extract_chapter_pages, extract_element_upload_date,
+    fetch_html_resilient, is_cloudflare_challenge, is_host_unavailable, parse_chapter_number,
+    resolve_url, HostUnavailable,
 };
 use crate::{MangaPageResult, Source};
 use async_trait::async_trait;
 use scraper::{ElementRef, Html, Selector};
 use std::collections::{HashMap, HashSet};
 use once_cell::sync::Lazy;
-use zibra_core::{Chapter, Manga, MangaPage, SourceTag, DEFAULT_USER_AGENT};
+use zibra_core::{Chapter, Manga, MangaPage, SourceTag};
 
 // Compiled once: parse_card runs for every card of every listing page.
 static LINK_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("a[href*='/manga/'], a[href*='/series/'], a[href*='/serie/'], a[href*='/comics/'], a[href*='/comic/'], a[href*='/webtoon/'], a[href*='/webtoons/'], a[href*='/manhwa/'], a[href*='/manhua/'], a[href*='/komik/'], a[href*='/titles/'], a[href*='/project/'], .post-title a, .entry-title a, .item-title a, h3 a, h4 a, h5 a, .thumb a, a").unwrap());
@@ -17,6 +18,7 @@ static IMG_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("img").unwrap());
 static LIST_CARD_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("div.row.c-tabs-item__content, div.page-item-detail, .manga__item, .manga-item, .item-summary, .bsx, .listupd .bs, .box, .page-listing-item, .item-thumb, .col-6, .col-md-2, .col-sm-3, .col-xs-4, article").unwrap());
 static LIST_DIRECT_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("a[href*='/serie/'], a[href*='/series/'], a[href*='/manga/'], a[href*='/webtoon/'], a[href*='/comics/'], a[href*='/manhwa/']").unwrap());
 static CH_LIST_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("li.wp-manga-chapter a, .chapter-item a, .listing-chapters_wrap a, #chapter-list a[href], .version-chap li a, #chapterlist li a, .eplister ul li a, .list-chapter a").unwrap());
+static CH_DATE_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("span.chapter-release-date, .chapter-release-date, .chapterdate, time, span.date").unwrap());
 static DETAIL_TITLE_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".post-title h1, .summary_content h1, h1.entry-title, h1").unwrap());
 static DETAIL_IMG_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".summary_image img, .profile-manga img, .item-thumb img, .post-thumb img, .featured-image img").unwrap());
 static DETAIL_DESC_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".description-summary, .summary__content, .summary_content, .description").unwrap());
@@ -164,15 +166,9 @@ impl MadaraEngine {
             _ => form.push(("vars[orderby]", String::new())),
         }
         let url = format!("{}/wp-admin/admin-ajax.php", self.base_url);
-        let mut req = self
-            .client
-            .post(&url)
-            .header("User-Agent", DEFAULT_USER_AGENT)
+        let req = apply_session_headers(self.client.post(&url), &url, false)
             .header("Referer", format!("{}/", self.base_url))
             .header("X-Requested-With", "XMLHttpRequest");
-        if let Some(cookie) = lookup_domain_cookie(&url) {
-            req = req.header("Cookie", cookie);
-        }
         let sent = req.form(&form).send().await;
         let resp = match sent {
             Ok(r) => r,
@@ -197,69 +193,40 @@ impl MadaraEngine {
         Ok((!found.is_empty()).then_some(found))
     }
 
-    async fn fetch_archive(&self, page: u32, order: &str, query: Option<&str>) -> anyhow::Result<MangaPageResult> {
+    fn sorted_archive_candidates(&self, page: u32, order: &str) -> Vec<String> {
         let p = page.max(1);
-        if let Some(items) = self.ajax_list(p, order, query).await? {
-            let has_next_page = !items.is_empty();
-            return Ok(MangaPageResult { items, has_next_page });
-        }
-        let candidates = if let Some(q) = query.filter(|s| !s.trim().is_empty()) {
-            let enc = urlencoding::encode(q.trim());
-            let mut v = vec![
-                format!("{}/page/{}/?s={}&post_type=wp-manga", self.base_url, p, enc),
-                format!("{}/?s={}&post_type=wp-manga&paged={}", self.base_url, enc, p),
-                format!("{}/?s={}&page={}", self.base_url, enc, p),
-            ];
-            if p == 1 {
-                v.push(format!("{}/?s={}", self.base_url, enc));
-            }
-            v
-        } else {
-            let mut list = Vec::new();
-            if let Some(ref lp) = self.list_path {
-                if p > 1 {
-                    list.push(format!("{}/{}/page/{}/?m_orderby={}", self.base_url, lp, p, order));
-                } else {
-                    list.push(format!("{}/{}/?m_orderby={}", self.base_url, lp, order));
-                }
-            }
+        let mut list = Vec::new();
+        if let Some(ref lp) = self.list_path {
             if p > 1 {
-                list.push(format!("{}/manga/page/{}/?m_orderby={}", self.base_url, p, order));
-                list.push(format!("{}/webtoons/page/{}/?m_orderby={}", self.base_url, p, order));
-                list.push(format!("{}/series/page/{}/?m_orderby={}", self.base_url, p, order));
-                list.push(format!("{}/comics/page/{}/?m_orderby={}", self.base_url, p, order));
-                list.push(format!("{}/manhwa/page/{}/?m_orderby={}", self.base_url, p, order));
-                list.push(format!("{}/page/{}/?s=&post_type=wp-manga&m_orderby={}", self.base_url, p, order));
-                list.push(format!("{}/page/{}/?m_orderby={}", self.base_url, p, order));
-                list.push(format!("{}/page/{}/", self.base_url, p));
+                list.push(format!("{}/{}/page/{}/?m_orderby={}", self.base_url, lp, p, order));
             } else {
-                list.push(format!("{}/manga/?m_orderby={}", self.base_url, order));
-                list.push(format!("{}/webtoons/?m_orderby={}", self.base_url, order));
-                list.push(format!("{}/series/?m_orderby={}", self.base_url, order));
-                list.push(format!("{}/comics/?m_orderby={}", self.base_url, order));
-                list.push(format!("{}/manhwa/?m_orderby={}", self.base_url, order));
-                list.push(format!("{}/webtoons/", self.base_url));
-                list.push(format!("{}/webtoon/", self.base_url));
-                list.push(format!("{}/manga/", self.base_url));
-                list.push(format!("{}/series/", self.base_url));
-                list.push(format!("{}/comics/", self.base_url));
-                list.push(format!("{}/manhwa/", self.base_url));
-                list.push(format!("{}/?m_orderby={}", self.base_url, order));
-                list.push(format!("{}/", self.base_url));
+                list.push(format!("{}/{}/?m_orderby={}", self.base_url, lp, order));
             }
-            list
-        };
+        }
+        let bases = ["manga", "webtoons", "series", "comics", "manhwa"];
+        if p > 1 {
+            for b in bases {
+                list.push(format!("{}/{}/page/{}/?m_orderby={}", self.base_url, b, p, order));
+            }
+            list.push(format!("{}/page/{}/?s=&post_type=wp-manga&m_orderby={}", self.base_url, p, order));
+            list.push(format!("{}/page/{}/?m_orderby={}", self.base_url, p, order));
+        } else {
+            for b in bases {
+                list.push(format!("{}/{}/?m_orderby={}", self.base_url, b, order));
+            }
+            list.push(format!("{}/?m_orderby={}", self.base_url, order));
+        }
+        list
+    }
 
-        let mut items = Vec::new();
+    async fn try_candidates(&self, candidates: Vec<String>) -> anyhow::Result<(Vec<Manga>, Option<anyhow::Error>)> {
         let mut last_err = None;
-
         for u in candidates {
             match self.fetch_html(&u).await {
                 Ok(html) if html.len() > 200 => {
                     let found = self.parse_listing(&html, &u);
                     if !found.is_empty() {
-                        items = found;
-                        break;
+                        return Ok((found, None));
                     }
                 }
                 Ok(_) => {}
@@ -267,39 +234,79 @@ impl MadaraEngine {
                 Err(e) => last_err = Some(e),
             }
         }
+        Ok((Vec::new(), last_err))
+    }
+
+    async fn fetch_archive(&self, page: u32, order: &str, query: Option<&str>) -> anyhow::Result<MangaPageResult> {
+        let p = page.max(1);
+        if let Some(q) = query.filter(|s| !s.trim().is_empty()) {
+            if let Some(items) = self.ajax_list(p, order, Some(q)).await? {
+                return Ok(MangaPageResult { has_next_page: !items.is_empty(), items });
+            }
+            let enc = urlencoding::encode(q.trim());
+            let mut candidates = vec![
+                format!("{}/page/{}/?s={}&post_type=wp-manga", self.base_url, p, enc),
+                format!("{}/?s={}&post_type=wp-manga&paged={}", self.base_url, enc, p),
+                format!("{}/?s={}&page={}", self.base_url, enc, p),
+            ];
+            if p == 1 {
+                candidates.push(format!("{}/?s={}", self.base_url, enc));
+            }
+            let (items, last_err) = self.try_candidates(candidates).await?;
+            if items.is_empty() {
+                if p > 1 && last_err.is_none() {
+                    return Ok(MangaPageResult { items, has_next_page: false });
+                }
+                if let Some(e) = last_err {
+                    return Err(e);
+                }
+                anyhow::bail!("0 titles matched selectors on {} (Site layout or endpoint changed)", self.name);
+            }
+            return Ok(MangaPageResult { has_next_page: !items.is_empty(), items });
+        }
+
+        // Try explicit m_orderby archive pages first so Madara sorts strictly by latest/views
+        // instead of falling back to unindexed post dates in admin-ajax search templates.
+        let (mut items, mut last_err) = self.try_candidates(self.sorted_archive_candidates(p, order)).await?;
+
+        if items.is_empty() {
+            if let Some(ajax_items) = self.ajax_list(p, order, None).await? {
+                return Ok(MangaPageResult { has_next_page: !ajax_items.is_empty(), items: ajax_items });
+            }
+        }
+
+        if items.is_empty() && p == 1 {
+            let mut fallback = vec![format!("{}/", self.base_url)];
+            if let Some(ref lp) = self.list_path {
+                fallback.push(format!("{}/{}/", self.base_url, lp));
+            }
+            fallback.extend([
+                format!("{}/webtoons/", self.base_url),
+                format!("{}/manga/", self.base_url),
+                format!("{}/series/", self.base_url),
+                format!("{}/comics/", self.base_url),
+                format!("{}/manhwa/", self.base_url),
+            ]);
+            let (fb_items, fb_err) = self.try_candidates(fallback).await?;
+            items = fb_items;
+            if last_err.is_none() {
+                last_err = fb_err;
+            }
+        }
 
         if items.is_empty() {
             if p > 1 && last_err.is_none() {
-                return Ok(MangaPageResult {
-                    items: Vec::new(),
-                    has_next_page: false,
-                });
+                return Ok(MangaPageResult { items, has_next_page: false });
             }
-            // Auto fallback: if latest returned 0, try popular/views
-            if query.is_none() && order == "latest" {
-                if let Ok(Some(fallback_items)) = self.ajax_list(p, "views", None).await {
-                    if !fallback_items.is_empty() {
-                        return Ok(MangaPageResult { items: fallback_items, has_next_page: true });
-                    }
-                }
-            } else if query.is_none() && order == "views" {
-                if let Ok(Some(fallback_items)) = self.ajax_list(p, "latest", None).await {
-                    if !fallback_items.is_empty() {
-                        return Ok(MangaPageResult { items: fallback_items, has_next_page: true });
-                    }
-                }
-            }
-
             if let Some(e) = last_err {
                 return Err(e);
             }
             anyhow::bail!("0 titles matched selectors on {} (Site layout or endpoint changed)", self.name);
         }
 
-        let has_next = !items.is_empty();
         Ok(MangaPageResult {
+            has_next_page: !items.is_empty(),
             items,
-            has_next_page: has_next,
         })
     }
 
@@ -323,11 +330,98 @@ impl MadaraEngine {
                     let title = link.text().collect::<String>().trim().to_string();
                     let label = if title.is_empty() { "Chapter".to_string() } else { title };
                     let num = parse_chapter_number(&label);
-                    list.push(Chapter::new(clean_url, manga_id.to_string(), label, num, &self.id));
+                    let mut ch = Chapter::new(clean_url, manga_id.to_string(), label, num, &self.id);
+                    ch.upload_date = extract_element_upload_date(link, &CH_DATE_SEL);
+                    list.push(ch);
                 }
             }
         }
         list
+    }
+
+    fn merge_chapters_unique(primary: Vec<Chapter>, secondary: Vec<Chapter>) -> Vec<Chapter> {
+        let mut out = Vec::with_capacity(primary.len() + secondary.len());
+        let mut seen = HashSet::new();
+        for ch in primary.into_iter().chain(secondary.into_iter()) {
+            if seen.insert(ch.id.clone()) {
+                out.push(ch);
+            }
+        }
+        out
+    }
+
+    async fn post_chapter_ajax(
+        &self,
+        url: &str,
+        referer: &str,
+        body: Option<&str>,
+    ) -> anyhow::Result<String> {
+        let mut req = apply_session_headers(self.client.post(url), url, false)
+            .header("Referer", referer)
+            .header("X-Requested-With", "XMLHttpRequest");
+        if let Some(form) = body {
+            req = req
+                .header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+                .body(form.to_string());
+        }
+        let resp = req.send().await?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if is_cloudflare_challenge(status.as_u16(), &text) {
+            return Err(HostUnavailable(format!(
+                "Cloudflare challenge on {} chapters (HTTP {})",
+                self.name, status
+            ))
+            .into());
+        }
+        Ok(text)
+    }
+
+    async fn fetch_ajax_chapters(&self, manga_id: &str, html: &str) -> anyhow::Result<Vec<Chapter>> {
+        let base_ajax = format!("{}/ajax/chapters/", manga_id.trim_end_matches('/'));
+        let mut collected = Vec::new();
+        let mut seen_urls = HashSet::new();
+
+        for page in 1u32..=25 {
+            let url = if page == 1 {
+                base_ajax.clone()
+            } else {
+                format!("{}?page={}", base_ajax, page)
+            };
+            let Ok(xhr_html) = self.post_chapter_ajax(&url, manga_id, None).await else {
+                break;
+            };
+            let batch = self.parse_chapters_from_html(&xhr_html, manga_id);
+            let mut added = 0usize;
+            for ch in batch {
+                if seen_urls.insert(ch.id.clone()) {
+                    collected.push(ch);
+                    added += 1;
+                }
+            }
+            if added == 0 {
+                break;
+            }
+        }
+
+        if !collected.is_empty() {
+            return Ok(collected);
+        }
+
+        let holder_id = {
+            let doc = Html::parse_document(html);
+            doc.select(&HOLDER_SEL)
+                .next()
+                .and_then(|el| el.value().attr("data-id"))
+                .map(String::from)
+        };
+        if let Some(data_id) = holder_id {
+            let admin_ajax = format!("{}/wp-admin/admin-ajax.php", self.base_url);
+            let body = format!("action=manga_get_chapters&manga={}", urlencoding::encode(&data_id));
+            let xhr_html = self.post_chapter_ajax(&admin_ajax, manga_id, Some(&body)).await?;
+            return Ok(self.parse_chapters_from_html(&xhr_html, manga_id));
+        }
+        Ok(Vec::new())
     }
 }
 
@@ -399,74 +493,22 @@ impl Source for MadaraEngine {
 
     async fn chapters(&self, manga: &Manga) -> anyhow::Result<Vec<Chapter>> {
         let html = self.fetch_html(&manga.id).await?;
-        let mut chapters = self.parse_chapters_from_html(&html, &manga.id);
+        let html_chapters = self.parse_chapters_from_html(&html, &manga.id);
+        let has_holder = Html::parse_document(&html).select(&HOLDER_SEL).next().is_some();
 
-        // Fallback 1: Modern Madara POST <manga_url>/ajax/chapters/
-        if chapters.is_empty() {
-            let ajax_url = format!("{}/ajax/chapters/", manga.id.trim_end_matches('/'));
-            let mut req = self
-                .client
-                .post(&ajax_url)
-                .header("User-Agent", DEFAULT_USER_AGENT)
-                .header("Referer", &manga.id)
-                .header("X-Requested-With", "XMLHttpRequest");
-            if let Some(c) = lookup_domain_cookie(&ajax_url) {
-                req = req.header("Cookie", c);
-            }
-            if let Ok(resp) = req.send().await {
-                let status = resp.status();
-                if let Ok(xhr_html) = resp.text().await {
-                    if is_cloudflare_challenge(status.as_u16(), &xhr_html) {
-                        return Err(HostUnavailable(format!(
-                            "Cloudflare challenge on {} chapters (HTTP {})",
-                            self.name, status
-                        ))
-                        .into());
+        // Fetch AJAX even when HTML shows a truncated subset (commonly ~37 preview rows).
+        if html_chapters.is_empty() || html_chapters.len() <= 50 || has_holder {
+            if let Ok(ajax_chapters) = self.fetch_ajax_chapters(&manga.id, &html).await {
+                if !ajax_chapters.is_empty() {
+                    if ajax_chapters.len() > html_chapters.len() {
+                        return Ok(Self::merge_chapters_unique(ajax_chapters, html_chapters));
                     }
-                    chapters = self.parse_chapters_from_html(&xhr_html, &manga.id);
+                    return Ok(Self::merge_chapters_unique(html_chapters, ajax_chapters));
                 }
             }
         }
 
-        // Fallback 2: Classic Madara POST /wp-admin/admin-ajax.php (action=manga_get_chapters&manga=<data-id>)
-        if chapters.is_empty() {
-            let holder_id = {
-                let doc = Html::parse_document(&html);
-                doc.select(&HOLDER_SEL)
-                    .next()
-                    .and_then(|el| el.value().attr("data-id"))
-                    .map(String::from)
-            };
-            if let Some(data_id) = holder_id {
-                let admin_ajax = format!("{}/wp-admin/admin-ajax.php", self.base_url);
-                let body = format!("action=manga_get_chapters&manga={}", urlencoding::encode(&data_id));
-                let mut req = self
-                    .client
-                    .post(&admin_ajax)
-                    .header("User-Agent", DEFAULT_USER_AGENT)
-                    .header("Referer", &manga.id)
-                    .header("X-Requested-With", "XMLHttpRequest")
-                    .header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
-                if let Some(c) = lookup_domain_cookie(&admin_ajax) {
-                    req = req.header("Cookie", c);
-                }
-                if let Ok(resp) = req.body(body).send().await {
-                    let status = resp.status();
-                    if let Ok(xhr_html) = resp.text().await {
-                        if is_cloudflare_challenge(status.as_u16(), &xhr_html) {
-                            return Err(HostUnavailable(format!(
-                                "Cloudflare challenge on {} chapters (HTTP {})",
-                                self.name, status
-                            ))
-                            .into());
-                        }
-                        chapters = self.parse_chapters_from_html(&xhr_html, &manga.id);
-                    }
-                }
-            }
-        }
-
-        Ok(chapters)
+        Ok(html_chapters)
     }
 
     async fn pages(&self, chapter: &Chapter) -> anyhow::Result<Vec<MangaPage>> {
@@ -513,5 +555,34 @@ mod tests {
         let titles: Vec<_> = items.iter().map(|m| m.title.as_str()).collect();
         assert_eq!(titles, ["Solo Leveling", "Tower"]);
         assert_eq!(items[0].id, "https://x.test/manga/solo-leveling/");
+    }
+
+    #[test]
+    fn sorted_archive_candidates_prioritize_m_orderby() {
+        let e = MadaraEngine::new("T", "T", "https://x.test", "en", 1, vec![], reqwest::Client::new())
+            .with_list_path("webtoon");
+        let latest = e.sorted_archive_candidates(1, "latest");
+        assert_eq!(latest[0], "https://x.test/webtoon/?m_orderby=latest");
+        assert!(latest.iter().all(|u| u.contains("m_orderby=latest")));
+
+        let popular = e.sorted_archive_candidates(2, "views");
+        assert_eq!(popular[0], "https://x.test/webtoon/page/2/?m_orderby=views");
+        assert!(popular.iter().all(|u| u.contains("m_orderby=views")));
+    }
+
+    #[test]
+    fn merge_chapters_unique_keeps_all_beyond_37_preview() {
+        let preview: Vec<_> = (1..=37)
+            .rev()
+            .map(|n| Chapter::new(format!("https://x.test/m/ch-{n}/"), "https://x.test/m/", format!("Ch {n}"), Some(n as f32), "T"))
+            .collect();
+        let full_ajax: Vec<_> = (1..=120)
+            .rev()
+            .map(|n| Chapter::new(format!("https://x.test/m/ch-{n}/"), "https://x.test/m/", format!("Ch {n}"), Some(n as f32), "T"))
+            .collect();
+        let merged = MadaraEngine::merge_chapters_unique(full_ajax, preview);
+        assert_eq!(merged.len(), 120);
+        assert_eq!(merged.first().unwrap().number, Some(120.0));
+        assert_eq!(merged.last().unwrap().number, Some(1.0));
     }
 }

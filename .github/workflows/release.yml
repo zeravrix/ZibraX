@@ -12,7 +12,7 @@ permissions:
   contents: write
 
 env:
-  VERSION: "2.3.0"
+  VERSION: "2.3.1"
 
 jobs:
   build-linux:
@@ -54,8 +54,8 @@ jobs:
         with:
           name: ZibraX-Linux-x86_64
           path: |
-            ZibraX-v2.3.0-Linux-x86_64.tar.gz
-            ZibraX-v2.3.0-Linux-x86_64.zip
+            ZibraX-v2.3.1-Linux-x86_64.tar.gz
+            ZibraX-v2.3.1-Linux-x86_64.zip
 
   build-windows:
     name: Build Windows (x64)
@@ -114,8 +114,8 @@ jobs:
           name: ZibraX-Windows-Release
           path: |
             target/release/zibra-desktop.exe
-            ZibraX-v2.3.0-PC-Portable.exe
-            ZibraX-v2.3.0-PC-Portable.zip
-            ZibraX-v2.3.0-PC-Setup.exe
-            ZERAVRIX-Store-2.3.0-x64.msix
-            ZERAVRIX-Store-2.3.0-x64.msixupload
+            ZibraX-v2.3.1-PC-Portable.exe
+            ZibraX-v2.3.1-PC-Portable.zip
+            ZibraX-v2.3.1-PC-Setup.exe
+            ZERAVRIX-Store-2.3.1-x64.msix
+            ZERAVRIX-Store-2.3.1-x64.msixupload

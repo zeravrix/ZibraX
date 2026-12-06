@@ -1,6 +1,6 @@
 use crate::extractor::{
-    extract_chapter_pages, fetch_html_resilient, is_host_unavailable, parse_chapter_number,
-    resolve_url,
+    extract_chapter_pages, extract_element_upload_date, fetch_html_resilient,
+    is_host_unavailable, parse_chapter_number, parse_upload_date, resolve_url,
 };
 use crate::{MangaPageResult, Source};
 use async_trait::async_trait;
@@ -21,6 +21,8 @@ static CH_HTML_SEL: Lazy<Selector> = Lazy::new(|| {
     )
     .unwrap()
 });
+static CH_DATE_SEL: Lazy<Selector> =
+    Lazy::new(|| Selector::parse("span.chapter-release-date, .chapterdate, time, span.date").unwrap());
 
 pub struct ZeistEngine {
     id: String,
@@ -144,7 +146,14 @@ impl ZeistEngine {
             if let Some(ch_url) = href {
                 if ch_url.trim_end_matches('/') != manga_id.trim_end_matches('/') && seen.insert(ch_url.clone()) {
                     let num = parse_chapter_number(&title);
-                    out.push(Chapter::new(ch_url, manga_id.to_string(), title, num, &self.id));
+                    let mut ch = Chapter::new(ch_url, manga_id.to_string(), title, num, &self.id);
+                    ch.upload_date = entry
+                        .get("published")
+                        .or_else(|| entry.get("updated"))
+                        .and_then(|p| p.get("$t"))
+                        .and_then(|v| v.as_str())
+                        .and_then(parse_upload_date);
+                    out.push(ch);
                 }
             }
         }
@@ -167,11 +176,11 @@ impl Source for ZeistEngine {
     async fn latest(&self, page: u32) -> anyhow::Result<MangaPageResult> {
         let start = ((page.max(1) - 1) * 20) + 1;
         let feed_urls = [
-            format!("{}/feeds/posts/default/-/Series?alt=json&start-index={}&max-results=20", self.base_url, start),
-            format!("{}/feeds/posts/default/-/Project?alt=json&start-index={}&max-results=20", self.base_url, start),
-            format!("{}/feeds/posts/default/-/Manga?alt=json&start-index={}&max-results=20", self.base_url, start),
-            format!("{}/feeds/posts/default/-/Komik?alt=json&start-index={}&max-results=20", self.base_url, start),
-            format!("{}/feeds/posts/default?alt=json&start-index={}&max-results=20", self.base_url, start),
+            format!("{}/feeds/posts/default/-/Series?alt=json&orderby=updated&start-index={}&max-results=20", self.base_url, start),
+            format!("{}/feeds/posts/default/-/Project?alt=json&orderby=updated&start-index={}&max-results=20", self.base_url, start),
+            format!("{}/feeds/posts/default/-/Manga?alt=json&orderby=updated&start-index={}&max-results=20", self.base_url, start),
+            format!("{}/feeds/posts/default/-/Komik?alt=json&orderby=updated&start-index={}&max-results=20", self.base_url, start),
+            format!("{}/feeds/posts/default?alt=json&orderby=updated&start-index={}&max-results=20", self.base_url, start),
         ];
 
         let mut last_err = None;
@@ -250,7 +259,9 @@ impl Source for ZeistEngine {
                 let title = a.text().collect::<String>().trim().to_string();
                 let label = if title.is_empty() { "Chapter".to_string() } else { title };
                 let num = parse_chapter_number(&label);
-                list.push(Chapter::new(full_url, manga.id.clone(), label, num, &self.id));
+                let mut ch = Chapter::new(full_url, manga.id.clone(), label, num, &self.id);
+                ch.upload_date = extract_element_upload_date(a, &CH_DATE_SEL);
+                list.push(ch);
             }
             for tag_el in doc.select(&LABEL_SEL) {
                 let lbl = tag_el.text().collect::<String>().trim().to_string();
@@ -272,16 +283,36 @@ impl Source for ZeistEngine {
                 candidate_labels.push(manga.title.clone());
             }
             for lbl in candidate_labels {
-                let feed_url = format!(
-                    "{}/feeds/posts/default/-/{}?alt=json&max-results=500",
-                    self.base_url,
-                    urlencoding::encode(&lbl)
-                );
-                if let Ok(root) = self.fetch_feed(&feed_url).await {
+                let mut start = 1u32;
+                let mut got_any_for_label = false;
+                for _batch in 0..25 {
+                    let feed_url = format!(
+                        "{}/feeds/posts/default/-/{}?alt=json&start-index={}&max-results=500",
+                        self.base_url,
+                        urlencoding::encode(&lbl),
+                        start
+                    );
+                    let Ok(root) = self.fetch_feed(&feed_url).await else {
+                        break;
+                    };
+                    let raw_count = root
+                        .get("feed")
+                        .and_then(|f| f.get("entry"))
+                        .and_then(|e| e.as_array())
+                        .map(|a| a.len())
+                        .unwrap_or(0);
+                    let before = list.len();
                     self.push_chapters_from_feed(&root, &manga.id, &mut seen, &mut list);
-                    if !list.is_empty() {
+                    if list.len() > before {
+                        got_any_for_label = true;
+                    }
+                    if raw_count == 0 || list.len() == before || !Self::has_more_results(&root, start, raw_count) {
                         break;
                     }
+                    start = start.saturating_add(raw_count as u32);
+                }
+                if got_any_for_label {
+                    break;
                 }
             }
         }

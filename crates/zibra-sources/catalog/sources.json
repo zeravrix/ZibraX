@@ -390,7 +390,7 @@
     "lang": "id",
     "domain": "komikindo.ch",
     "family": "mangareader",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": true,
     "list_path": "/daftar-manga"
   },
@@ -730,7 +730,7 @@
     "lang": "id",
     "domain": "komikmu.top",
     "family": "mangareader",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "/manga"
   },
@@ -1300,7 +1300,7 @@
     "lang": "tr",
     "domain": "afroditscans.com",
     "family": "mangareader",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "/manga"
   },
@@ -1370,7 +1370,7 @@
     "lang": "ar",
     "domain": "vortexscans.org",
     "family": "mangareader",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "/manga"
   },
@@ -1840,7 +1840,7 @@
     "lang": "en",
     "domain": "spiderscans.xyz",
     "family": "mangareader",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "/manga"
   },
@@ -1978,9 +1978,9 @@
     "name": "VOIDSCANS",
     "title": "HiveToon",
     "lang": "en",
-    "domain": "hivetoon.com",
+    "domain": "hivetoons.org",
     "family": "mangareader",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "/manga"
   },
@@ -2120,7 +2120,7 @@
     "lang": "en",
     "domain": "rizzfables.com",
     "family": "mangareader",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "/series"
   },
@@ -2178,9 +2178,9 @@
     "name": "DRAKESCANS",
     "title": "DrakeComic",
     "lang": "en",
-    "domain": "drakecomic.org",
+    "domain": "drakecomic.net",
     "family": "mangareader",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "/manga"
   },
@@ -2560,7 +2560,7 @@
     "lang": "es",
     "domain": "skymangas.com",
     "family": "mangareader",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "/manga"
   },
@@ -2778,9 +2778,9 @@
     "name": "REVOLUTIONSCANTRAD",
     "title": "RevolutionScantrad",
     "lang": "fr",
-    "domain": "www.revolutionscantrad.com",
+    "domain": "www.manganimeden.net",
     "family": "mangareader",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "/series.html"
   },
@@ -2790,7 +2790,7 @@
     "lang": "fr",
     "domain": "sushiscan.net",
     "family": "mangareader",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "/catalogue"
   },
@@ -2917,9 +2917,9 @@
     "name": "KLIKMANGA",
     "title": "KlikManga",
     "lang": "id",
-    "domain": "klikmanga.com",
+    "domain": "klikmanga.org",
     "family": "madara",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": true,
     "list_path": "manga/"
   },
@@ -3119,7 +3119,7 @@
     "lang": "zh",
     "domain": "bakamh.com",
     "family": "madara",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "manga/"
   },
@@ -3157,9 +3157,9 @@
     "name": "ZAMANMANGA",
     "title": "ZamanManga",
     "lang": "tr",
-    "domain": "zamanmanga.com",
+    "domain": "ww17.zamanmanga.com",
     "family": "madara",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "manga/"
   },
@@ -3327,9 +3327,9 @@
     "name": "MANGARUHU",
     "title": "MangaRuhu",
     "lang": "tr",
-    "domain": "mangaruhu.com",
+    "domain": "ruhmanga.net",
     "family": "madara",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "manga/"
   },
@@ -3519,7 +3519,7 @@
     "lang": "tr",
     "domain": "anikiga.com",
     "family": "madara",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "manga/"
   },
@@ -3527,9 +3527,9 @@
     "name": "RAGNARSCANS",
     "title": "Ragnarscans",
     "lang": "tr",
-    "domain": "ragnarscans.com",
+    "domain": "ragnarscans2.com",
     "family": "madara",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "manga/"
   },
@@ -3739,7 +3739,7 @@
     "lang": "tr",
     "domain": "www.kuroimanga.com",
     "family": "madara",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": true,
     "list_path": "manga/"
   },
@@ -4019,7 +4019,7 @@
     "lang": "ar",
     "domain": "mangatime.org",
     "family": "madara",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "manga/"
   },
@@ -4179,7 +4179,7 @@
     "lang": "th",
     "domain": "www.manhuakey.com",
     "family": "madara",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "manga/"
   },
@@ -5097,7 +5097,7 @@
     "lang": "en",
     "domain": "www.mangaread.org",
     "family": "madara",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "manga/"
   },
@@ -5227,7 +5227,7 @@
     "lang": "en",
     "domain": "immortalupdates.com",
     "family": "madara",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "mangas/"
   },
@@ -5437,7 +5437,7 @@
     "lang": "en",
     "domain": "cocomic.co",
     "family": "madara",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": true,
     "list_path": "manga/"
   },
@@ -5957,7 +5957,7 @@
     "lang": "en",
     "domain": "pianmanga.me",
     "family": "madara",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "manga/"
   },
@@ -6287,7 +6287,7 @@
     "lang": "en",
     "domain": "mangaqueen.com",
     "family": "madara",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "manga/"
   },
@@ -6317,7 +6317,7 @@
     "lang": "en",
     "domain": "www.manhwaden.com",
     "family": "madara",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": true,
     "list_path": "manga/"
   },
@@ -8124,9 +8124,9 @@
     "name": "RAIJINSCANS",
     "title": "RaijinScans",
     "lang": "fr",
-    "domain": "raijin-scans.fr",
+    "domain": "aniverse.fr",
     "family": "madara",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false
   },
   {
@@ -8145,7 +8145,7 @@
     "lang": "fr",
     "domain": "epsilonsoft.to",
     "family": "madara",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "manga/"
   },
@@ -8205,7 +8205,7 @@
     "lang": "fr",
     "domain": "astral-manga.fr",
     "family": "madara",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "manga/"
   },
@@ -8215,7 +8215,7 @@
     "lang": "fr",
     "domain": "epsilonscan.to",
     "family": "madara",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": true,
     "list_path": "manga/"
   },
@@ -9726,7 +9726,7 @@
     "lang": "tr",
     "domain": "eldermanga.com",
     "family": "unknown",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false
   },
   {
@@ -9753,16 +9753,16 @@
     "lang": "tr",
     "domain": "tenshimanga.com",
     "family": "unknown",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false
   },
   {
     "name": "MANGANATO",
     "title": "Manganato",
     "lang": "en",
-    "domain": "natomanga.com",
+    "domain": "www.natomanga.com",
     "family": "mangabox",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "/advanced_search"
   },
@@ -9822,7 +9822,7 @@
     "lang": "id",
     "domain": "komiku.org",
     "family": "mmrcms",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "filterList"
   },
@@ -9852,7 +9852,7 @@
     "lang": "ar",
     "domain": "onma.me",
     "family": "mmrcms",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "filterList"
   },
@@ -10343,7 +10343,7 @@
     "lang": "vi",
     "domain": "nettruyenx.net",
     "family": "wpcomics",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "/tim-truyen"
   },
@@ -10605,7 +10605,7 @@
     "lang": "es",
     "domain": "legionscans.com",
     "family": "heancms",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false,
     "list_path": "/comics"
   },
@@ -11524,7 +11524,7 @@
     "lang": "pt",
     "domain": "lermangaonline.com.br",
     "family": "generic",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false
   },
   {
@@ -11533,7 +11533,7 @@
     "lang": "pt",
     "domain": "www.brmangas.net",
     "family": "generic",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false
   },
   {
@@ -11815,7 +11815,7 @@
     "lang": "id",
     "domain": "mangasusuku.com",
     "family": "generic",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": true,
     "list_path": "advanced-search/"
   },
@@ -12151,7 +12151,7 @@
     "lang": "fr",
     "domain": "bentomanga.com",
     "family": "generic",
-    "is_broken": true,
+    "is_broken": false,
     "is_nsfw": false
   },
   {

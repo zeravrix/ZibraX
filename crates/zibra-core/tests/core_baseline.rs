@@ -264,3 +264,97 @@ fn test_downloader_local_cover_and_delete_cleanup() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_feed_cache_persists_and_prunes_after_30_days() {
+    use zibra_core::FeedCacheEntry;
+    let dir = std::env::temp_dir().join(format!(
+        "zibra_core_feed_cache_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let store = LibraryStore::new(&dir).unwrap();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let fresh_ms = now_ms - 2 * 86_400_000;
+    let stale_ms = now_ms - 35 * 86_400_000;
+
+    store
+        .upsert_feed_cache(&[
+            FeedCacheEntry {
+                manga_id: "m-fresh".to_string(),
+                source_id: "ASURASCANS".to_string(),
+                manga_title: "Fresh Series".to_string(),
+                cover_url: Some("https://img.test/fresh.jpg".to_string()),
+                manga_url: Some("https://site.test/fresh".to_string()),
+                chapter_id: "c-10".to_string(),
+                chapter_title: "Chapter 10".to_string(),
+                chapter_number: Some(10.0),
+                upload_date: Some(fresh_ms),
+                chapter_url: Some("https://site.test/fresh/10".to_string()),
+                cached_at: now_ms,
+            },
+            FeedCacheEntry {
+                manga_id: "m-stale".to_string(),
+                source_id: "ASURASCANS".to_string(),
+                manga_title: "Stale Series".to_string(),
+                cover_url: None,
+                manga_url: None,
+                chapter_id: "c-1".to_string(),
+                chapter_title: "Chapter 1".to_string(),
+                chapter_number: Some(1.0),
+                upload_date: Some(stale_ms),
+                chapter_url: None,
+                cached_at: stale_ms,
+            },
+        ])
+        .unwrap();
+
+    let got = store.list_feed_cache();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].manga_id, "m-fresh");
+    assert_eq!(got[0].chapter_title, "Chapter 10");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_progress_summary_updates_when_new_chapters_arrive() {
+    let dir = std::env::temp_dir().join(format!(
+        "zibra_core_prog_summary_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let store = LibraryStore::new(&dir).unwrap();
+    let mut manga = Manga::new("m-prog", "Progress Test", "MANGADEX");
+    manga.cached_chapter_count = Some(2);
+    store.save_favorite(&manga).unwrap();
+
+    for idx in 1..=2 {
+        store.save_progress(&ReadingProgress {
+            manga_id: "m-prog".to_string(),
+            chapter_id: format!("c-{idx}"),
+            page_index: 9,
+            total_pages: Some(10),
+            scroll_offset_y: 0.0,
+            chapter_number: Some(idx as f32),
+            updated_at: 1700000000 + idx,
+        });
+    }
+    let before = store.progress_summaries();
+    let s1 = before.get("m-prog").unwrap();
+    assert_eq!(s1.read_chapters, 2);
+    assert_eq!(s1.cached_chapter_count, Some(2));
+
+    // New chapters arrive -> cached_chapter_count bumps from 2 to 3 while read stays 2.
+    store.update_cached_chapter_count("m-prog", 3);
+    let after = store.progress_summaries();
+    let s2 = after.get("m-prog").unwrap();
+    assert_eq!(s2.read_chapters, 2);
+    assert_eq!(s2.cached_chapter_count, Some(3));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
