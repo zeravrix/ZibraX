@@ -545,7 +545,8 @@ mod tests {
         let t = std::time::Instant::now();
         let err = e.popular(1).await.unwrap_err();
         assert!(crate::extractor::is_host_unavailable(&err), "{err}");
-        assert!(t.elapsed().as_secs() < 3);
+        // Windows loopback SYN backoff (~2s * 2 attempts = ~4s) vs ~32s walking all paths.
+        assert!(t.elapsed().as_secs() < 10, "elapsed {:?}", t.elapsed());
     }
 
     #[test]
