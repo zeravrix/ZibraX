@@ -1,10 +1,51 @@
 use parking_lot::RwLock;
 use reqwest::cookie::Jar;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use zibra_core::{AppSettings, AppSettingsStore, DesktopDownloader, LibraryStore, DEFAULT_USER_AGENT};
+use zibra_core::{
+    set_default_user_agent, set_domain_cookie, set_domain_user_agent, AppSettings,
+    AppSettingsStore, DesktopDownloader, LibraryStore, DEFAULT_USER_AGENT,
+};
 use zibra_reader::{CoverImageCache, ReaderPagePipeline};
 use zibra_sources::LiveSourceRegistry;
+
+#[derive(Default)]
+pub struct ClearableCookieJar {
+    inner: RwLock<Jar>,
+}
+
+impl ClearableCookieJar {
+    pub fn add_cookie_str(&self, cookie: &str, url: &url::Url) {
+        self.inner.read().add_cookie_str(cookie, url);
+    }
+
+    pub fn replace_with(&self, fresh: Jar) {
+        *self.inner.write() = fresh;
+    }
+}
+
+impl reqwest::cookie::CookieStore for ClearableCookieJar {
+    fn set_cookies(
+        &self,
+        cookie_headers: &mut dyn Iterator<Item = &reqwest::header::HeaderValue>,
+        url: &url::Url,
+    ) {
+        self.inner.read().set_cookies(cookie_headers, url);
+    }
+
+    fn cookies(&self, url: &url::Url) -> Option<reqwest::header::HeaderValue> {
+        self.inner.read().cookies(url)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ActiveCfTarget {
+    pub source_id: String,
+    pub base_url: String,
+    pub initial_clearance: Option<String>,
+    pub generation: u64,
+}
 
 #[derive(Clone)]
 pub struct AppState {
@@ -16,8 +57,9 @@ pub struct AppState {
     pub reader_pipeline: Arc<ReaderPagePipeline>,
     pub cover_cache: Arc<CoverImageCache>,
     pub http_client: reqwest::Client,
-    pub cookie_jar: Arc<Jar>,
-    pub active_cf_target: Arc<RwLock<Option<(String, String)>>>,
+    pub cookie_jar: Arc<ClearableCookieJar>,
+    pub active_cf_target: Arc<RwLock<Option<ActiveCfTarget>>>,
+    pub solver_generation: Arc<AtomicU64>,
 }
 
 impl AppState {
@@ -30,14 +72,16 @@ impl AppState {
         let settings_store = Arc::new(AppSettingsStore::new(&app_dir));
         let settings = settings_store.load();
 
-        let library = Arc::new(LibraryStore::new(&app_dir).expect("Failed to initialize SQLite library"));
-        let cookie_jar = Arc::new(Jar::default());
+        let library =
+            Arc::new(LibraryStore::new(&app_dir).expect("Failed to initialize SQLite library"));
+        let cookie_jar = Arc::new(ClearableCookieJar::default());
 
         let ua = if settings.custom_user_agent.trim().is_empty() {
             DEFAULT_USER_AGENT
         } else {
             settings.custom_user_agent.trim()
         };
+        set_default_user_agent(ua);
 
         let http_client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(25))
@@ -64,7 +108,10 @@ impl AppState {
             settings.ram_cache_budget_mb,
             http_client.clone(),
         ));
-        let cover_cache = Arc::new(CoverImageCache::new_with_client(&app_dir, http_client.clone()));
+        let cover_cache = Arc::new(CoverImageCache::new_with_client(
+            &app_dir,
+            http_client.clone(),
+        ));
 
         for (source_id_or_url, cookie_str) in &settings.custom_source_cookies {
             let target_url = source_id_or_url
@@ -77,7 +124,7 @@ impl AppState {
 
             if let Some(url) = target_url {
                 crate::commands::inject_cookie_into_jar(&cookie_jar, cookie_str, &url);
-                zibra_sources::extractor::set_domain_cookie(url.as_str(), cookie_str);
+                set_domain_cookie(url.as_str(), cookie_str);
             }
         }
 
@@ -91,7 +138,7 @@ impl AppState {
                 });
 
             if let Some(url) = target_url {
-                zibra_sources::extractor::set_domain_user_agent(url.as_str(), ua_str);
+                set_domain_user_agent(url.as_str(), ua_str);
             }
         }
 
@@ -106,7 +153,30 @@ impl AppState {
             http_client,
             cookie_jar,
             active_cf_target: Arc::new(RwLock::new(None)),
+            solver_generation: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    pub fn next_solver_generation(&self) -> u64 {
+        self.solver_generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    pub fn reload_cookie_jar(&self, settings: &AppSettings) {
+        let fresh = Jar::default();
+        let reg = self.registry();
+        for (source_id_or_url, cookie_str) in &settings.custom_source_cookies {
+            let target_url = source_id_or_url
+                .parse::<url::Url>()
+                .ok()
+                .or_else(|| {
+                    reg.get(source_id_or_url)
+                        .and_then(|s| s.base_url().parse::<url::Url>().ok())
+                });
+            if let Some(url) = target_url {
+                crate::commands::inject_cookie_into_jar_raw(&fresh, cookie_str, &url);
+            }
+        }
+        self.cookie_jar.replace_with(fresh);
     }
 
     pub fn registry(&self) -> Arc<LiveSourceRegistry> {
@@ -114,6 +184,7 @@ impl AppState {
     }
 
     pub fn reload_registry(&self, settings: &AppSettings) {
+        set_default_user_agent(&settings.custom_user_agent);
         let updated = Arc::new(LiveSourceRegistry::new_with_client_and_settings(
             self.http_client.clone(),
             settings,
@@ -125,8 +196,16 @@ impl AppState {
         let parsed = url::Url::parse(target_url).ok()?;
         let settings = self.settings_store.load();
         for (kind, base, key) in [
-            ("KOMGA", settings.komga_server_url.as_str(), settings.komga_api_key.as_str()),
-            ("KAVITA", settings.kavita_server_url.as_str(), settings.kavita_api_key.as_str()),
+            (
+                "KOMGA",
+                settings.komga_server_url.as_str(),
+                settings.komga_api_key.as_str(),
+            ),
+            (
+                "KAVITA",
+                settings.kavita_server_url.as_str(),
+                settings.kavita_api_key.as_str(),
+            ),
         ] {
             if let Ok(sb) = url::Url::parse(base.trim()) {
                 if sb.scheme() == parsed.scheme()

@@ -652,3 +652,73 @@ fn test_user_status_migrates_old_db_and_survives_source_refresh() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn test_fetch_image_uses_per_host_user_agent_and_cookie() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let solver_ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 ZibraSolver/1.0";
+    let solver_cookie = "cf_clearance=host_ua_match_ok";
+    zibra_core::set_domain_user_agent("http://localhost/", solver_ua);
+    zibra_core::set_domain_cookie("http://localhost/", solver_cookie);
+
+    let mut png = Vec::from(&b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"[..]);
+    png.resize(80, 0x33);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let captured_srv = captured.clone();
+
+    let srv = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            *captured_srv.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).to_string();
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                png.len()
+            );
+            let _ = sock.write_all(header.as_bytes()).await;
+            let _ = sock.write_all(&png).await;
+        }
+    });
+
+    // Client deliberately configured with a different default UA than the solver UA
+    let client = reqwest::Client::builder()
+        .user_agent("WrongDefaultUA/99.0")
+        .build()
+        .unwrap();
+    let img_url = format!("http://localhost:{}/cover.png", port);
+    let referers = zibra_core::build_image_referers(&img_url, None);
+    let bytes = zibra_core::fetch_image_with_referers(
+        &client,
+        &img_url,
+        &referers,
+        &std::collections::HashMap::new(),
+        32,
+    )
+    .await
+    .unwrap();
+    assert_eq!(bytes.len(), 80);
+
+    let req_text = captured.lock().unwrap().to_lowercase();
+    assert!(
+        req_text.contains(&format!("user-agent: {}", solver_ua.to_lowercase())),
+        "expected solver UA in image request, got:\n{}",
+        req_text
+    );
+    assert!(
+        req_text.contains("cookie: cf_clearance=host_ua_match_ok"),
+        "expected host cookie in image request, got:\n{}",
+        req_text
+    );
+    assert!(
+        !req_text.contains("sec-ch-ua:"),
+        "WebKit UA must not send Chrome Sec-Ch-Ua headers"
+    );
+
+    zibra_core::clear_domain_cookie("http://localhost/");
+    srv.abort();
+}

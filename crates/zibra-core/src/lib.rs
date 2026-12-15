@@ -3,6 +3,7 @@ pub mod backup;
 pub mod downloader;
 pub mod library;
 pub mod models;
+pub mod session;
 pub mod settings;
 
 pub use archive::{natural_cmp, ArchiveImage, ChapterArchive};
@@ -13,4 +14,5 @@ pub use downloader::{
 };
 pub use library::LibraryStore;
 pub use models::*;
+pub use session::*;
 pub use settings::*;

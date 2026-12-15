@@ -535,6 +535,13 @@ pub async fn fetch_image_with_referers(
 ) -> anyhow::Result<Vec<u8>> {
     let mut last_err = anyhow::anyhow!("Failed to fetch image {}", image_url);
 
+    let has_explicit_ua = extra_headers
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("user-agent"));
+    let has_explicit_cookie = extra_headers
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("cookie"));
+
     for ref_opt in referers {
         let mut req = client
             .get(image_url)
@@ -543,6 +550,13 @@ pub async fn fetch_image_with_referers(
                 "image/webp,image/png,image/jpeg,image/gif,image/avif,image/x-icon,image/*,*/*;q=0.8",
             )
             .header("Accept-Language", "en-US,en;q=0.9,ar;q=0.8");
+        req = crate::session::apply_host_session_headers(
+            req,
+            image_url,
+            false,
+            !has_explicit_ua,
+            !has_explicit_cookie,
+        );
 
         for (k, v) in extra_headers {
             if !k.eq_ignore_ascii_case("referer") {

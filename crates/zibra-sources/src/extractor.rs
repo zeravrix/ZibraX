@@ -1,96 +1,18 @@
 use once_cell::sync::Lazy;
-use parking_lot::RwLock;
 use regex::Regex;
 use scraper::{ElementRef, Html, Selector};
 use std::collections::{HashMap, HashSet};
 use url::Url;
 use zibra_core::{MangaPage, DEFAULT_PLATFORM, DEFAULT_USER_AGENT};
 
-static DOMAIN_COOKIES: Lazy<RwLock<HashMap<String, String>>> =
-    Lazy::new(|| RwLock::new(HashMap::new()));
-static DOMAIN_USER_AGENTS: Lazy<RwLock<HashMap<String, String>>> =
-    Lazy::new(|| RwLock::new(HashMap::new()));
-
-pub fn set_domain_cookie(domain_or_url: &str, cookie: &str) {
-    let host = extract_cookie_host(domain_or_url);
-    if !host.is_empty() && !cookie.trim().is_empty() {
-        DOMAIN_COOKIES.write().insert(host, cookie.trim().to_string());
-    }
-}
-
-pub fn clear_domain_cookie(domain_or_url: &str) {
-    let host = extract_cookie_host(domain_or_url);
-    if !host.is_empty() {
-        DOMAIN_COOKIES.write().remove(&host);
-        DOMAIN_USER_AGENTS.write().remove(&host);
-    }
-}
-
-pub fn set_domain_user_agent(domain_or_url: &str, user_agent: &str) {
-    let host = extract_cookie_host(domain_or_url);
-    if !host.is_empty() && !user_agent.trim().is_empty() {
-        DOMAIN_USER_AGENTS.write().insert(host, user_agent.trim().to_string());
-    }
-}
-
-fn extract_cookie_host(input: &str) -> String {
-    let raw = if let Ok(u) = Url::parse(input.trim()) {
-        u.host_str().unwrap_or(input).to_lowercase()
-    } else {
-        input.trim().trim_start_matches("https://").trim_start_matches("http://").split('/').next().unwrap_or("").to_lowercase()
-    };
-    raw.trim_start_matches("www.").trim_start_matches('.').to_string()
-}
-
-fn lookup_domain_map(store: &Lazy<RwLock<HashMap<String, String>>>, url: &str) -> Option<String> {
-    let host = extract_cookie_host(url);
-    if host.is_empty() {
-        return None;
-    }
-    let map = store.read();
-    if let Some(c) = map.get(&host) {
-        return Some(c.clone());
-    }
-    for (k, v) in map.iter() {
-        if host == *k || host.ends_with(&format!(".{}", k)) || k.ends_with(&format!(".{}", host)) {
-            return Some(v.clone());
-        }
-    }
-    None
-}
-
-pub fn lookup_domain_cookie(url: &str) -> Option<String> {
-    lookup_domain_map(&DOMAIN_COOKIES, url)
-}
-
-pub fn lookup_domain_user_agent(url: &str) -> Option<String> {
-    lookup_domain_map(&DOMAIN_USER_AGENTS, url)
-}
+pub use zibra_core::{
+    clear_domain_cookie, lookup_domain_cookie, lookup_domain_user_agent, set_domain_cookie,
+    set_domain_user_agent,
+};
 
 /// Applies captured Z Browser User-Agent (omitting conflicting Chrome client hints for WebKit UAs) and cookies.
-pub fn apply_session_headers(mut req: reqwest::RequestBuilder, url: &str, is_document: bool) -> reqwest::RequestBuilder {
-    let ua = lookup_domain_user_agent(url).unwrap_or_else(|| DEFAULT_USER_AGENT.to_string());
-    req = req.header("User-Agent", &ua);
-    if ua.contains("Chrome/") || ua.contains("Chromium/") || ua.contains("Edg/") {
-        req = req
-            .header("Sec-Ch-Ua", "\"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"")
-            .header("Sec-Ch-Ua-Mobile", "?0")
-            .header("Sec-Ch-Ua-Platform", DEFAULT_PLATFORM);
-    }
-    if is_document {
-        req = req
-            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
-            .header("Accept-Language", "en-US,en;q=0.9,ar;q=0.8")
-            .header("Sec-Fetch-Dest", "document")
-            .header("Sec-Fetch-Mode", "navigate")
-            .header("Sec-Fetch-Site", "none")
-            .header("Sec-Fetch-User", "?1")
-            .header("Upgrade-Insecure-Requests", "1");
-    }
-    if let Some(cookie) = lookup_domain_cookie(url) {
-        req = req.header("Cookie", cookie);
-    }
-    req
+pub fn apply_session_headers(req: reqwest::RequestBuilder, url: &str, is_document: bool) -> reqwest::RequestBuilder {
+    zibra_core::apply_host_session_headers(req, url, is_document, true, true)
 }
 
 pub fn is_cloudflare_challenge(status: u16, body: &str) -> bool {
