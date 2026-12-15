@@ -68,56 +68,70 @@
     chaptersIncomplete = false;
     chaptersStreaming = false;
     chapters = [];
+    const reqId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    activeChapterReqId = reqId;
+    chaptersStreaming = true;
+
     try {
       invoke('record_history', { manga: plainSnapshot(manga) }).catch(() => {});
-      isFavorite = await invoke('is_favorite', { mangaId: manga.id });
-      progress = await invoke('get_reading_progress', { mangaId: manga.id });
 
-      // Fetch enriched details from source
-      try {
-        const prevUserStatus = manga.user_status || null;
-        const enriched = await invoke('get_manga_details', {
-          sourceId: manga.source_id,
-          manga: plainSnapshot(manga),
-        });
-        if (!enriched.user_status && prevUserStatus) {
-          enriched.user_status = prevUserStatus;
-        }
-        manga = enriched;
-        appState.activeManga = enriched;
-        invoke('record_history', { manga: plainSnapshot(enriched) }).catch(() => {});
-      } catch (e) {
-        console.warn('Enriched details fetch note:', e);
-      }
+      const metaPromise = Promise.allSettled([
+        invoke('is_favorite', { mangaId: manga.id }).then((v) => { isFavorite = v; }),
+        invoke('get_reading_progress', { mangaId: manga.id }).then((p) => { progress = p; }),
+        refreshChapterBadges(),
+      ]);
 
-      // Fetch chapters (streaming page 1 immediately, appending remaining pages)
-      const reqId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      activeChapterReqId = reqId;
-      chaptersStreaming = true;
-      try {
-        const res = await invoke('get_chapters', {
-          sourceId: manga.source_id,
-          manga: plainSnapshot(manga),
-          requestId: reqId,
+      const prevUserStatus = manga.user_status || null;
+      const detailsPromise = invoke('get_manga_details', {
+        sourceId: manga.source_id,
+        manga: plainSnapshot(manga),
+      })
+        .then((enriched) => {
+          if (!enriched.user_status && prevUserStatus) {
+            enriched.user_status = prevUserStatus;
+          }
+          if (chapters.length > 0) {
+            enriched.cached_chapter_count = chapters.length;
+          }
+          manga = enriched;
+          appState.activeManga = enriched;
+          invoke('record_history', { manga: plainSnapshot(enriched) }).catch(() => {});
+        })
+        .catch((e) => {
+          console.warn('Enriched details fetch note:', e);
         });
-        const list = Array.isArray(res) ? res : (res?.chapters || []);
-        chapters = list;
-        chaptersIncomplete = Boolean(res?.incomplete);
-        if (chapters.length > 0) {
-          manga = { ...manga, cached_chapter_count: chapters.length };
-        }
-      } catch (e) {
-        chapters = [];
-        chaptersError = String(e);
-      } finally {
-        chaptersStreaming = false;
-        if (activeChapterReqId === reqId) activeChapterReqId = null;
-      }
+
+      const chaptersPromise = invoke('get_chapters', {
+        sourceId: manga.source_id,
+        manga: plainSnapshot(manga),
+        requestId: reqId,
+      })
+        .then((res) => {
+          const list = Array.isArray(res) ? res : (res?.chapters || []);
+          chapters = list;
+          chaptersIncomplete = Boolean(res?.incomplete);
+          if (chapters.length > 0) {
+            manga = { ...manga, cached_chapter_count: chapters.length };
+          }
+        })
+        .catch((e) => {
+          chapters = [];
+          chaptersError = String(e);
+        })
+        .finally(() => {
+          chaptersStreaming = false;
+          if (activeChapterReqId === reqId) activeChapterReqId = null;
+          loading = false;
+          tick().then(syncVirtualMetrics);
+        });
+
+      await Promise.allSettled([metaPromise, detailsPromise, chaptersPromise]);
       await refreshChapterBadges();
     } catch (e) {
       console.error('Failed to load manga details:', e);
       notify('Failed to load details: ' + e);
     } finally {
+      chaptersStreaming = false;
       loading = false;
       tick().then(syncVirtualMetrics);
     }

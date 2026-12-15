@@ -9,6 +9,7 @@
   export let onToggleFavorite = null;
   export let onDelete = null;
   export let onSetStatus = null;
+  export let priority = false;
 
   let loaded = false;
   let error = false;
@@ -91,7 +92,8 @@
         <img
           src={coverUrl}
           alt={title}
-          loading="lazy"
+          loading={priority ? 'eager' : 'lazy'}
+          fetchpriority={priority ? 'high' : 'auto'}
           decoding="async"
           class:loaded
           on:load={() => loaded = true}

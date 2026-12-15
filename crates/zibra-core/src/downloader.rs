@@ -526,6 +526,18 @@ pub fn build_image_referers(image_url: &str, primary_referer: Option<&str>) -> V
     referer_candidates
 }
 
+const IMAGE_FETCH_TOTAL_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub fn is_transport_failure(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        if let Some(re) = cause.downcast_ref::<reqwest::Error>() {
+            re.is_connect() || re.is_timeout() || re.is_request()
+        } else {
+            false
+        }
+    })
+}
+
 pub async fn fetch_image_with_referers(
     client: &reqwest::Client,
     image_url: &str,
@@ -534,6 +546,7 @@ pub async fn fetch_image_with_referers(
     min_bytes: usize,
 ) -> anyhow::Result<Vec<u8>> {
     let mut last_err = anyhow::anyhow!("Failed to fetch image {}", image_url);
+    let deadline = tokio::time::Instant::now() + IMAGE_FETCH_TOTAL_TIMEOUT;
 
     let has_explicit_ua = extra_headers
         .keys()
@@ -543,6 +556,10 @@ pub async fn fetch_image_with_referers(
         .any(|k| k.eq_ignore_ascii_case("cookie"));
 
     for ref_opt in referers {
+        if tokio::time::Instant::now() >= deadline {
+            return Err(last_err);
+        }
+
         let mut req = client
             .get(image_url)
             .header(
@@ -567,14 +584,35 @@ pub async fn fetch_image_with_referers(
             req = req.header("Referer", r);
         }
 
-        match req.send().await {
+        let send_res = match tokio::time::timeout_at(deadline, req.send()).await {
+            Ok(res) => res,
+            Err(_) => {
+                return Err(anyhow::anyhow!(
+                    "Image fetch timed out after {}s for {}",
+                    IMAGE_FETCH_TOTAL_TIMEOUT.as_secs(),
+                    image_url
+                ));
+            }
+        };
+
+        match send_res {
             Ok(resp) if resp.status().is_success() => {
                 if let Some(cl) = resp.content_length() {
                     if cl > MAX_SAFE_IMAGE_BYTES {
                         anyhow::bail!("Image response {} exceeds size guard", cl);
                     }
                 }
-                match resp.bytes().await {
+                let bytes_res = match tokio::time::timeout_at(deadline, resp.bytes()).await {
+                    Ok(res) => res,
+                    Err(_) => {
+                        return Err(anyhow::anyhow!(
+                            "Image body read timed out after {}s for {}",
+                            IMAGE_FETCH_TOTAL_TIMEOUT.as_secs(),
+                            image_url
+                        ));
+                    }
+                };
+                match bytes_res {
                     Ok(b) if b.len() as u64 > MAX_SAFE_IMAGE_BYTES => {
                         last_err = anyhow::anyhow!("Image response exceeds memory guard");
                     }
@@ -594,15 +632,25 @@ pub async fn fetch_image_with_referers(
                         );
                     }
                     Err(e) => {
-                        last_err = e.into();
+                        let err = anyhow::Error::from(e);
+                        if is_transport_failure(&err) {
+                            return Err(err);
+                        }
+                        last_err = err;
                     }
                 }
             }
             Ok(resp) => {
-                last_err = anyhow::anyhow!("HTTP {} fetching image {}", resp.status(), image_url);
+                let status = resp.status();
+                last_err = anyhow::anyhow!("HTTP {} fetching image {}", status, image_url);
+                // Only 401/403 (or 406) are hotlink/referer rejections worth retrying with another Referer.
+                if !matches!(status.as_u16(), 401 | 403 | 406) {
+                    break;
+                }
             }
             Err(e) => {
-                last_err = e.into();
+                // Connection/timeout/TLS errors never succeed by swapping the Referer header.
+                return Err(e.into());
             }
         }
     }

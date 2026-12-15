@@ -27,6 +27,20 @@ fn broken_catalog_sources_are_not_registered() {
     assert!(registry.get("zibra:comic21").is_none(), "COMIC21 is flagged is_broken");
 }
 
+#[test]
+fn source_icons_use_site_own_origin_not_google_proxy() {
+    let registry = LiveSourceRegistry::new();
+    let local = registry.get("LOCAL_FILES").unwrap();
+    assert!(local.icon_url().is_empty(), "LOCAL_FILES should use fallback glyph");
+
+    let md = registry.get("MANGADEX").unwrap();
+    assert_eq!(md.icon_url(), "https://mangadex.org/favicon.ico");
+    assert!(registry
+        .all_sources()
+        .iter()
+        .all(|s| !s.icon_url().contains("google.com/s2/favicons")));
+}
+
 #[tokio::test]
 #[ignore = "hits live internet endpoints"]
 async fn live_part5_asura_and_dilar_smoke() {

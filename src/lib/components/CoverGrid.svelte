@@ -64,9 +64,10 @@
     bind:this={gridEl}
     style={gridCols > 0 ? `grid-template-columns: repeat(${gridCols}, minmax(0, 1fr));` : undefined}
   >
-    {#each mangas as manga (manga.id)}
+    {#each mangas as manga, idx (manga.id)}
       <CoverCard
         {manga}
+        priority={idx < 12}
         progress={progressMap[manga.id] || 0}
         isFavorite={favoritesSet.has(manga.id)}
         onToggleFavorite={onToggleFavorite ? () => onToggleFavorite(manga) : null}

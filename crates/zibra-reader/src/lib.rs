@@ -9,8 +9,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 use zibra_core::{
-    build_image_referers, fetch_image_with_referers, is_html_or_challenge, ChapterArchive,
-    MangaPage, DEFAULT_USER_AGENT, MAX_SAFE_IMAGE_BYTES,
+    apply_host_session_headers, build_image_referers, fetch_image_with_referers,
+    is_html_or_challenge, is_transport_failure, ChapterArchive, MangaPage, DEFAULT_USER_AGENT,
+    MAX_SAFE_IMAGE_BYTES,
 };
 
 pub use zibra_core::MAX_SAFE_IMAGE_BYTES as MAX_MEDIA_BYTES;
@@ -126,16 +127,20 @@ pub struct CoverImageCache {
     client: reqwest::Client,
     ram_cache: Cache<String, Arc<Vec<u8>>>,
     disk_cache_dir: PathBuf,
+    icon_cache_dir: PathBuf,
     allowed_local_roots: Vec<PathBuf>,
     failed_urls: Arc<Mutex<HashMap<String, Instant>>>,
+    failed_icons: Arc<Mutex<HashMap<String, Instant>>>,
+    failed_hosts: Arc<Mutex<HashMap<String, Instant>>>,
     fetch_semaphore: Arc<Semaphore>,
+    icon_semaphore: Arc<Semaphore>,
 }
 
 impl CoverImageCache {
     pub fn new(app_dir: &Path) -> Self {
         let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(18))
-            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(12))
+            .connect_timeout(Duration::from_secs(6))
             .cookie_store(true)
             .user_agent(DEFAULT_USER_AGENT)
             .build()
@@ -145,7 +150,9 @@ impl CoverImageCache {
 
     pub fn new_with_client(app_dir: &Path, client: reqwest::Client) -> Self {
         let disk_cache_dir = app_dir.join("cache").join("covers");
+        let icon_cache_dir = app_dir.join("cache").join("icons");
         let _ = fs::create_dir_all(&disk_cache_dir);
+        let _ = fs::create_dir_all(&icon_cache_dir);
 
         let ram_cache = Cache::builder()
             .max_capacity(48 * 1024 * 1024)
@@ -157,18 +164,43 @@ impl CoverImageCache {
             client,
             ram_cache,
             disk_cache_dir,
+            icon_cache_dir,
             allowed_local_roots: default_allowed_roots(app_dir),
             failed_urls: Arc::new(Mutex::new(HashMap::new())),
-            fetch_semaphore: Arc::new(Semaphore::new(10)),
+            failed_icons: Arc::new(Mutex::new(HashMap::new())),
+            failed_hosts: Arc::new(Mutex::new(HashMap::new())),
+            fetch_semaphore: Arc::new(Semaphore::new(8)),
+            icon_semaphore: Arc::new(Semaphore::new(3)),
         }
     }
 
     pub fn clear_caches(&self) {
         self.ram_cache.invalidate_all();
         self.failed_urls.lock().clear();
+        self.failed_icons.lock().clear();
+        self.failed_hosts.lock().clear();
         if self.disk_cache_dir.is_dir() {
             let _ = fs::remove_dir_all(&self.disk_cache_dir);
             let _ = fs::create_dir_all(&self.disk_cache_dir);
+        }
+        if self.icon_cache_dir.is_dir() {
+            let _ = fs::remove_dir_all(&self.icon_cache_dir);
+            let _ = fs::create_dir_all(&self.icon_cache_dir);
+        }
+    }
+
+    fn is_host_recently_down(&self, host: &str) -> bool {
+        if let Some(ts) = self.failed_hosts.lock().get(host) {
+            if ts.elapsed() < Duration::from_secs(15) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn record_host_down(&self, host: &str) {
+        if !host.is_empty() {
+            self.failed_hosts.lock().insert(host.to_string(), Instant::now());
         }
     }
 
@@ -186,7 +218,8 @@ impl CoverImageCache {
             return Ok(bytes);
         }
 
-        validate_remote_media_url(url, allow_private)?;
+        let parsed = validate_remote_media_url(url, allow_private)?;
+        let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
 
         if let Some(cached) = self.ram_cache.get(url) {
             return Ok((*cached).clone());
@@ -205,6 +238,9 @@ impl CoverImageCache {
                 anyhow::bail!("Recently failed cover image for {}", url);
             }
         }
+        if self.is_host_recently_down(&host) {
+            anyhow::bail!("Host {} recently unreachable for cover {}", host, url);
+        }
 
         let _permit = self.fetch_semaphore.acquire().await?;
         let referers = build_image_referers(url, referer);
@@ -212,6 +248,7 @@ impl CoverImageCache {
         match fetch_image_with_referers(&self.client, url, &referers, &headers, 32).await {
             Ok(bytes) => {
                 self.failed_urls.lock().remove(url);
+                self.failed_hosts.lock().remove(&host);
                 self.ram_cache
                     .insert(url.to_string(), Arc::new(bytes.clone()));
                 write_cache_atomic(
@@ -223,10 +260,195 @@ impl CoverImageCache {
             }
             Err(e) => {
                 self.failed_urls.lock().insert(url.to_string(), Instant::now());
+                if is_transport_failure(&e) {
+                    self.record_host_down(&host);
+                }
                 Err(e)
             }
         }
     }
+
+    pub async fn fetch_icon_bytes_with_policy(
+        &self,
+        url: &str,
+        site_url: Option<&str>,
+        allow_private: bool,
+    ) -> anyhow::Result<Vec<u8>> {
+        let url = url.trim();
+        if url.is_empty() {
+            anyhow::bail!("Empty icon URL");
+        }
+        let parsed = validate_remote_media_url(url, allow_private)?;
+        let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+        let ram_key = format!("icon:{}", url);
+
+        if let Some(cached) = self.ram_cache.get(&ram_key) {
+            return Ok((*cached).clone());
+        }
+
+        let key_hash = hex::encode(Sha256::digest(url.as_bytes()));
+        let disk_file = self.icon_cache_dir.join(format!("{}.ico", key_hash));
+        if let Some(bytes) = try_read_disk_cache(&disk_file, 16) {
+            self.ram_cache.insert(ram_key, Arc::new(bytes.clone()));
+            return Ok(bytes);
+        }
+
+        if let Some(ts) = self.failed_icons.lock().get(url) {
+            if ts.elapsed() < Duration::from_secs(120) {
+                anyhow::bail!("Recently failed icon for {}", url);
+            }
+        }
+        if self.is_host_recently_down(&host) {
+            anyhow::bail!("Host {} recently unreachable for icon", host);
+        }
+
+        let _permit = self.icon_semaphore.acquire().await?;
+        let headers = HashMap::new();
+        let mut refs = Vec::new();
+        if let Some(s) = site_url.map(str::trim).filter(|s| !s.is_empty()) {
+            refs.push(Some(s.to_string()));
+        }
+        refs.push(None);
+
+        let direct_res = fetch_image_with_referers(&self.client, url, &refs, &headers, 16).await;
+        let bytes = match direct_res {
+            Ok(b) => b,
+            Err(first_err) => {
+                if is_transport_failure(&first_err) {
+                    self.record_host_down(&host);
+                    self.failed_icons.lock().insert(url.to_string(), Instant::now());
+                    return Err(first_err);
+                }
+                let discovered = match site_url.map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(base) if validate_remote_media_url(base, allow_private).is_ok() => {
+                        self.discover_site_icon_url(base).await
+                    }
+                    _ => None,
+                };
+                if let Some(icon_href) = discovered.filter(|h| h != url) {
+                    if validate_remote_media_url(&icon_href, allow_private).is_ok() {
+                        match fetch_image_with_referers(&self.client, &icon_href, &refs, &headers, 16).await {
+                            Ok(b) => b,
+                            Err(e) => {
+                                self.failed_icons.lock().insert(url.to_string(), Instant::now());
+                                return Err(e);
+                            }
+                        }
+                    } else {
+                        self.failed_icons.lock().insert(url.to_string(), Instant::now());
+                        return Err(first_err);
+                    }
+                } else {
+                    self.failed_icons.lock().insert(url.to_string(), Instant::now());
+                    return Err(first_err);
+                }
+            }
+        };
+
+        self.failed_icons.lock().remove(url);
+        self.failed_hosts.lock().remove(&host);
+        self.ram_cache.insert(ram_key, Arc::new(bytes.clone()));
+        write_cache_atomic(
+            self.icon_cache_dir.join(format!("{}.ico.part", key_hash)),
+            disk_file,
+            bytes.clone(),
+        );
+        Ok(bytes)
+    }
+
+    async fn discover_site_icon_url(&self, base_url: &str) -> Option<String> {
+        let req = apply_host_session_headers(self.client.get(base_url), base_url, true, true, true);
+        let resp = tokio::time::timeout(Duration::from_secs(5), req.send())
+            .await
+            .ok()?
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let html = tokio::time::timeout(Duration::from_secs(4), resp.text())
+            .await
+            .ok()?
+            .ok()?;
+        extract_html_icon_url(&html, base_url)
+    }
+}
+
+pub fn extract_html_icon_url(html: &str, base_url: &str) -> Option<String> {
+    let base = reqwest::Url::parse(base_url).ok()?;
+    let head = &html[..html.len().min(32 * 1024)];
+    let lower = head.to_ascii_lowercase();
+    let mut best: Option<(u8, String)> = None;
+    let mut pos = 0;
+
+    while let Some(rel_start) = lower[pos..].find("<link") {
+        let tag_start = pos + rel_start;
+        let Some(tag_end_rel) = lower[tag_start..].find('>') else {
+            break;
+        };
+        let tag = &head[tag_start..=tag_start + tag_end_rel];
+        let tag_lower = &lower[tag_start..=tag_start + tag_end_rel];
+        pos = tag_start + tag_end_rel + 1;
+
+        let rel_val = extract_html_attr(tag, tag_lower, "rel").unwrap_or_default().to_ascii_lowercase();
+        let rank = if rel_val.split_whitespace().any(|t| t == "icon") {
+            2
+        } else if rel_val.contains("apple-touch-icon") || rel_val.contains("shortcut") {
+            1
+        } else {
+            0
+        };
+        if rank == 0 {
+            continue;
+        }
+        let Some(href) = extract_html_attr(tag, tag_lower, "href") else {
+            continue;
+        };
+        let href = href.trim();
+        if href.is_empty() || href.starts_with("data:") {
+            continue;
+        }
+        if let Ok(resolved) = base.join(href) {
+            if matches!(resolved.scheme(), "http" | "https")
+                && best.as_ref().is_none_or(|(r, _)| rank > *r)
+            {
+                best = Some((rank, resolved.to_string()));
+            }
+        }
+    }
+    best.map(|(_, u)| u)
+}
+
+fn extract_html_attr<'a>(tag: &'a str, tag_lower: &str, attr: &str) -> Option<&'a str> {
+    let bytes = tag_lower.as_bytes();
+    let mut idx = 0;
+    while let Some(found) = tag_lower[idx..].find(attr) {
+        let start = idx + found;
+        let before_ok = start == 0 || bytes[start - 1].is_ascii_whitespace();
+        let after_idx = start + attr.len();
+        idx = after_idx;
+        if !before_ok {
+            continue;
+        }
+        let rest = tag_lower[after_idx..].trim_start();
+        if !rest.starts_with('=') {
+            continue;
+        }
+        let eq_offset = tag_lower.len() - rest.len() + 1;
+        let after_eq = &tag[eq_offset..];
+        let trimmed = after_eq.trim_start();
+        if let Some(q) = trimmed.chars().next().filter(|c| *c == '"' || *c == '\'') {
+            let inner = &trimmed[1..];
+            if let Some(end) = inner.find(q) {
+                return Some(&inner[..end]);
+            }
+        } else {
+            let end = trimmed
+                .find(|c: char| c.is_ascii_whitespace() || c == '>')
+                .unwrap_or(trimmed.len());
+            return Some(&trimmed[..end]);
+        }
+    }
+    None
 }
 
 struct FlightNotify {

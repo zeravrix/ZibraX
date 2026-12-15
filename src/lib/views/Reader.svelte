@@ -915,6 +915,7 @@
               <img
                 src={pageMediaSrc(item)}
                 alt="Page {item.pageIdx + 1}"
+                fetchpriority={item.globalIdx === currentGlobalIdx ? 'high' : 'auto'}
                 decoding="async"
                 class="reader-page-img"
                 use:trackCachedLoad={item.key}

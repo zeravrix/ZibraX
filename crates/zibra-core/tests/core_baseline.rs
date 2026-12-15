@@ -722,3 +722,86 @@ async fn test_fetch_image_uses_per_host_user_agent_and_cookie() {
     zibra_core::clear_domain_cookie("http://localhost/");
     srv.abort();
 }
+
+#[tokio::test]
+async fn test_fetch_image_stops_on_connection_error_and_caps_10s() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+
+    // 1. Connection reset / EOF immediately on accept -> simulates unreachable/broken host across 4 referers.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = hits.clone();
+    let srv = tokio::spawn(async move {
+        while let Ok((sock, _)) = listener.accept().await {
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            drop(sock); // immediate connection close (incomplete message / connect error)
+        }
+    });
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(4))
+        .build()
+        .unwrap();
+    let img_url = format!("http://{}/cover.jpg", addr);
+    let referers = zibra_core::build_image_referers(
+        &img_url,
+        Some("https://referer-a.test/manga/1"),
+    );
+    assert_eq!(referers.len(), 4);
+
+    let t0 = std::time::Instant::now();
+    let res = zibra_core::fetch_image_with_referers(
+        &client,
+        &img_url,
+        &referers,
+        &std::collections::HashMap::new(),
+        32,
+    )
+    .await;
+    let elapsed_eof = t0.elapsed();
+    let attempts = hits.load(Ordering::SeqCst);
+    eprintln!("[BENCH] broken-host attempts={} elapsed={:?}", attempts, elapsed_eof);
+    assert!(res.is_err());
+    assert_eq!(attempts, 1, "must stop after 1 attempt instead of trying all 4 referers");
+    srv.abort();
+
+    // 2. Stalled/blackhole server with 4 referers and 15s client timeout -> must cap at ~10s total, not 4*15s=60s.
+    let stall_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stall_addr = stall_listener.local_addr().unwrap();
+    let stall_srv = tokio::spawn(async move {
+        let mut sockets = Vec::new();
+        while let Ok((sock, _)) = stall_listener.accept().await {
+            sockets.push(sock); // hold open without sending headers
+        }
+    });
+    let slow_client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .unwrap();
+    let stall_url = format!("http://{}/slow.jpg", stall_addr);
+    let stall_refs = zibra_core::build_image_referers(
+        &stall_url,
+        Some("https://referer-b.test/manga/2"),
+    );
+    let t1 = std::time::Instant::now();
+    let stall_res = zibra_core::fetch_image_with_referers(
+        &slow_client,
+        &stall_url,
+        &stall_refs,
+        &std::collections::HashMap::new(),
+        32,
+    )
+    .await;
+    let elapsed_stall = t1.elapsed();
+    eprintln!("[BENCH] stalled-host elapsed={:?}", elapsed_stall);
+    assert!(stall_res.is_err());
+    assert!(
+        elapsed_stall.as_secs_f32() < 11.5,
+        "expected ~10s total cap, took {:?}",
+        elapsed_stall
+    );
+    stall_srv.abort();
+}

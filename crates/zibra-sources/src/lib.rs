@@ -37,11 +37,19 @@ pub trait Source: Send + Sync {
     }
 
     fn icon_url(&self) -> String {
-        let host = url::Url::parse(self.base_url())
-            .ok()
-            .and_then(|u| u.host_str().map(String::from))
-            .unwrap_or_else(|| format!("{}.com", self.name().to_lowercase().replace(' ', "")));
-        format!("https://www.google.com/s2/favicons?domain={}&sz=128", host)
+        let Ok(parsed) = url::Url::parse(self.base_url()) else {
+            return String::new();
+        };
+        let Some(host) = parsed.host_str() else {
+            return String::new();
+        };
+        if host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" {
+            return String::new();
+        }
+        match parsed.port() {
+            Some(p) => format!("{}://{}:{}/favicon.ico", parsed.scheme(), host, p),
+            None => format!("{}://{}/favicon.ico", parsed.scheme(), host),
+        }
     }
 
     async fn popular(&self, page: u32) -> anyhow::Result<MangaPageResult>;

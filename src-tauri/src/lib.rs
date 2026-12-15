@@ -104,10 +104,16 @@ pub fn run() {
                 let state = app_handle.state::<AppState>();
                 let target_url = payload.u.trim().to_string();
                 let is_cover = payload.k.as_deref() == Some("cover");
+                let is_icon = payload.k.as_deref() == Some("icon");
                 let self_hosted = state.self_hosted_match(&target_url);
                 let allow_private = self_hosted.is_some();
 
-                let result = if is_cover && self_hosted.is_none() {
+                let result = if is_icon {
+                    state
+                        .cover_cache
+                        .fetch_icon_bytes_with_policy(&target_url, payload.r.as_deref(), allow_private)
+                        .await
+                } else if is_cover && self_hosted.is_none() {
                     state
                         .cover_cache
                         .fetch_cover_bytes_with_policy(&target_url, payload.r.as_deref(), false)
