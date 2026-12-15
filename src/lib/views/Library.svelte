@@ -354,7 +354,7 @@
   async function handleSetStatus(manga, status) {
     try {
       await invoke('set_manga_status', { mangaId: manga.id, status, manga: plainSnapshot(manga) });
-      manga.status = status;
+      manga.user_status = status;
       mangas = [...mangas];
       notify(`Marked "${manga.title}" as ${status === 'COMPLETED' ? 'Completed' : 'Reading'}`);
     } catch (e) {
@@ -367,7 +367,7 @@
       m.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
       (m.author && m.author.toLowerCase().includes(searchQuery.toLowerCase()));
 
-    const isCompleted = m.status === 'COMPLETED';
+    const isCompleted = m.user_status === 'COMPLETED';
     if (activeFilter === 'READING') {
       return matchesSearch && !isCompleted;
     } else if (activeFilter === 'COMPLETED') {

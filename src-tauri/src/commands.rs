@@ -299,6 +299,10 @@ pub async fn get_manga_details(
             }
         }
     }
+    details.user_status = state
+        .library
+        .get_user_status(&details.id)
+        .or(manga.user_status);
     details.enrich_manhwa_tags();
     Ok(details)
 }
@@ -1194,7 +1198,7 @@ mod tests {
         assert!(library.toggle_favorite_result(&manga).unwrap());
         assert!(library.is_favorite("m1"));
         assert!(library.set_manga_status_with_manga(Some(&manga), "m1", "COMPLETED").is_ok());
-        assert_eq!(library.list_history().first().unwrap().status.as_deref(), Some("COMPLETED"));
+        assert_eq!(library.list_history().first().unwrap().user_status.as_deref(), Some("COMPLETED"));
         library.record_history(&manga);
         library.save_progress(&zibra_core::ReadingProgress {
             manga_id: "m1".to_string(),

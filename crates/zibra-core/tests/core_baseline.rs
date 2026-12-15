@@ -174,21 +174,21 @@ fn test_image_magic_detection_and_favorite_result() {
     assert!(lib.is_favorite("m-fav-1"));
     lib.set_manga_status_with_manga(Some(&manga), "m-fav-1", "COMPLETED")
         .unwrap();
-    assert_eq!(lib.list_favorites()[0].status.as_deref(), Some("COMPLETED"));
-    assert_eq!(lib.list_history()[0].status.as_deref(), Some("COMPLETED"));
+    assert_eq!(lib.list_favorites()[0].user_status.as_deref(), Some("COMPLETED"));
+    assert_eq!(lib.list_history()[0].user_status.as_deref(), Some("COMPLETED"));
 
     let mut ongoing = manga.clone();
     ongoing.status = Some("ONGOING".to_string());
     lib.record_history(&ongoing);
     assert_eq!(
-        lib.list_history()[0].status.as_deref(),
+        lib.list_history()[0].user_status.as_deref(),
         Some("COMPLETED"),
         "record_history must not overwrite user COMPLETED status"
     );
 
     lib.set_manga_status_with_manga(Some(&manga), "m-fav-1", "READING")
         .unwrap();
-    assert_eq!(lib.list_history()[0].status.as_deref(), Some("READING"));
+    assert_eq!(lib.list_history()[0].user_status.as_deref(), Some("READING"));
 
     assert!(!lib.toggle_favorite_result(&manga).unwrap());
     assert!(!lib.is_favorite("m-fav-1"));
@@ -543,4 +543,112 @@ async fn test_downloader_chapter_id_uniqueness_dot_rejection_and_legacy_open() {
 
     srv.abort();
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_nsfw_whole_word_and_no_false_positives_on_titles() {
+    let barakamon = Manga::new("https://example.com/manga/barakamon", "Barakamon", "MANGADEX");
+    assert!(!barakamon.is_nsfw(), "Barakamon must not match 'bara'");
+
+    let premature = Manga::new("https://example.com/manga/premature", "Premature", "MANGADEX");
+    assert!(!premature.is_nsfw(), "Premature must not match 'mature'");
+
+    let mut tagged = Manga::new("m-tag", "Normal Title", "MANGADEX");
+    tagged.genres = vec!["Romance".to_string(), "Mature".to_string()];
+    assert!(tagged.is_nsfw(), "Real 18+ genre tag must stay hidden");
+
+    let explicit_title = Manga::new("m-18", "Series 18+ Edition", "MANGADEX");
+    assert!(explicit_title.is_nsfw());
+}
+
+#[test]
+fn test_user_status_migrates_old_db_and_survives_source_refresh() {
+    let dir = std::env::temp_dir().join(format!(
+        "zibra_core_user_status_mig_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("zibra_library.sqlite3");
+
+    // Create a pre-migration database without user_status column
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE library_manga (
+                 id TEXT PRIMARY KEY,
+                 title TEXT NOT NULL,
+                 cover_url TEXT,
+                 description TEXT NOT NULL DEFAULT '',
+                 source_id TEXT NOT NULL,
+                 author TEXT,
+                 artist TEXT,
+                 genres_json TEXT NOT NULL DEFAULT '[]',
+                 status TEXT,
+                 cached_chapter_count INTEGER,
+                 url TEXT,
+                 is_manhwa INTEGER NOT NULL DEFAULT 1,
+                 category TEXT NOT NULL DEFAULT 'Favorites',
+                 added_at INTEGER NOT NULL
+             );
+             CREATE TABLE history_manga (
+                 id TEXT PRIMARY KEY,
+                 title TEXT NOT NULL,
+                 cover_url TEXT,
+                 description TEXT NOT NULL DEFAULT '',
+                 source_id TEXT NOT NULL,
+                 author TEXT,
+                 artist TEXT,
+                 genres_json TEXT NOT NULL DEFAULT '[]',
+                 status TEXT,
+                 cached_chapter_count INTEGER,
+                 url TEXT,
+                 is_manhwa INTEGER NOT NULL DEFAULT 1,
+                 last_accessed INTEGER NOT NULL
+             );
+             INSERT INTO library_manga (id, title, source_id, status, added_at)
+             VALUES ('m-done', 'Finished Read', 'ASURASCANS', 'COMPLETED', 100),
+                    ('m-pub', 'Ongoing Read', 'ASURASCANS', 'ONGOING', 100);
+             INSERT INTO history_manga (id, title, source_id, status, last_accessed)
+             VALUES ('m-done', 'Finished Read', 'ASURASCANS', 'COMPLETED', 100),
+                    ('m-pub', 'Ongoing Read', 'ASURASCANS', 'ONGOING', 100);",
+        )
+        .unwrap();
+    }
+
+    let store = LibraryStore::new(&dir).unwrap();
+    let favs = store.list_favorites();
+    let done = favs.iter().find(|m| m.id == "m-done").unwrap();
+    let pub_only = favs.iter().find(|m| m.id == "m-pub").unwrap();
+    assert_eq!(done.user_status.as_deref(), Some("COMPLETED"));
+    assert_eq!(pub_only.user_status, None);
+
+    // User marks m-pub as READING, then source refresh claims publication is COMPLETED
+    store
+        .set_manga_status_with_manga(None, "m-pub", "READING")
+        .unwrap();
+    let mut refreshed = Manga::new("m-pub", "Ongoing Read", "ASURASCANS");
+    refreshed.status = Some("COMPLETED".to_string());
+    store.record_history(&refreshed);
+    store.save_favorite(&refreshed).unwrap();
+
+    let after_fav = store
+        .list_favorites()
+        .into_iter()
+        .find(|m| m.id == "m-pub")
+        .unwrap();
+    assert_eq!(after_fav.status.as_deref(), Some("COMPLETED"));
+    assert_eq!(after_fav.user_status.as_deref(), Some("READING"));
+
+    let after_hist = store
+        .list_history()
+        .into_iter()
+        .find(|m| m.id == "m-pub")
+        .unwrap();
+    assert_eq!(after_hist.status.as_deref(), Some("COMPLETED"));
+    assert_eq!(after_hist.user_status.as_deref(), Some("READING"));
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

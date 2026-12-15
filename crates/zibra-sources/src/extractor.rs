@@ -119,8 +119,11 @@ static CHAPTER_PRELOADED_REGEX: Lazy<Regex> = Lazy::new(|| {
 static EMBEDDED_IMG_URL_REGEX: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r#"https?://[^"'\s<>\\]+\.(?:webp|jpg|jpeg|png|avif)(?:\?[^"'\s<>\\]*)?"#).unwrap()
 });
-static CHAPTER_NUMBER_REGEX: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)(?:chapter|ch|episode|ep|chapitre|capítulo|capitulo|الفصل|فصل)?\s*([0-9]+(?:\.[0-9]+)?)").unwrap()
+static EXPLICIT_CHAPTER_NUMBER_REGEX: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)(?:^|[^\p{L}])(?:chapter|ch|episode|ep|chapitre|capítulo|capitulo|الفصل|فصل)[\s.:#-]*([0-9]+(?:\.[0-9]+)?)").unwrap()
+});
+static FALLBACK_NUMBER_REGEX: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"([0-9]+(?:\.[0-9]+)?)").unwrap()
 });
 static THUMB_SIZE_REGEX: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"[-_]\d{2,5}x\d{2,5}(\.[a-zA-Z0-9]{2,5})").unwrap()
@@ -142,8 +145,9 @@ pub fn is_host_unavailable(e: &anyhow::Error) -> bool {
 }
 
 pub fn parse_chapter_number(text: &str) -> Option<f32> {
-    CHAPTER_NUMBER_REGEX
+    EXPLICIT_CHAPTER_NUMBER_REGEX
         .captures(text)
+        .or_else(|| FALLBACK_NUMBER_REGEX.captures(text))
         .and_then(|c| c.get(1))
         .and_then(|m| m.as_str().parse::<f32>().ok())
 }
@@ -657,5 +661,15 @@ mod tests {
         let fixed_now = 1_700_000_000_000i64;
         assert_eq!(parse_relative_upload_date("yesterday", fixed_now), Some(fixed_now - 86_400_000));
         assert_eq!(parse_relative_upload_date("2 days ago", fixed_now), Some(fixed_now - 2 * 86_400_000));
+    }
+
+    #[test]
+    fn test_parse_chapter_number_prefers_chapter_token() {
+        assert_eq!(parse_chapter_number("Season 2 Chapter 15"), Some(15.0));
+        assert_eq!(parse_chapter_number("Vol.3 Chapter 40"), Some(40.0));
+        assert_eq!(parse_chapter_number("Vol. 2 Ch.12.5"), Some(12.5));
+        assert_eq!(parse_chapter_number("فصل 12"), Some(12.0));
+        assert_eq!(parse_chapter_number("Episode 7"), Some(7.0));
+        assert_eq!(parse_chapter_number("42"), Some(42.0));
     }
 }

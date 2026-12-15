@@ -2,7 +2,7 @@ use crate::{MangaPageResult, Source};
 use async_trait::async_trait;
 use std::fs;
 use std::path::PathBuf;
-use zibra_core::{Chapter, ChapterArchive, Manga, MangaPage, SourceTag};
+use zibra_core::{natural_cmp, Chapter, ChapterArchive, Manga, MangaPage, SourceTag};
 
 pub struct LocalFolderSource {
     roots: Vec<PathBuf>,
@@ -94,7 +94,7 @@ impl Source for LocalFolderSource {
         let mut chapters = Vec::new();
         if let Ok(entries) = fs::read_dir(&dir) {
             let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-            paths.sort();
+            paths.sort_by(|a, b| natural_cmp(&a.to_string_lossy(), &b.to_string_lossy()));
             for (idx, p) in paths.into_iter().enumerate() {
                 let name = p
                     .file_stem()
@@ -134,12 +134,57 @@ impl Source for LocalFolderSource {
                     .map(|e| e.path())
                     .filter(|p| p.is_file() && ChapterArchive::is_image_name(&p.to_string_lossy()))
                     .collect();
-                files.sort();
+                files.sort_by(|a, b| natural_cmp(&a.to_string_lossy(), &b.to_string_lossy()));
                 for (idx, f) in files.into_iter().enumerate() {
                     pages.push(MangaPage::new(idx, f.to_string_lossy().to_string(), None));
                 }
             }
         }
         Ok(pages)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn local_chapters_and_pages_sort_naturally() {
+        let base = std::env::temp_dir().join(format!(
+            "zibra_local_nat_sort_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let manga_dir = base.join("Series");
+        for name in ["Chapter 1", "Chapter 10", "Chapter 2"] {
+            let ch_dir = manga_dir.join(name);
+            std::fs::create_dir_all(&ch_dir).unwrap();
+            for page in ["1.png", "10.png", "2.png"] {
+                std::fs::write(ch_dir.join(page), b"img").unwrap();
+            }
+        }
+
+        let src = LocalFolderSource::new(base.clone());
+        let manga = Manga::new(manga_dir.to_string_lossy().to_string(), "Series", "LOCAL_FILES");
+        let chapters = src.chapters(&manga).await.unwrap();
+        let ch_titles: Vec<&str> = chapters.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(ch_titles, vec!["Chapter 1", "Chapter 2", "Chapter 10"]);
+
+        let pages = src.pages(&chapters[0]).await.unwrap();
+        let page_names: Vec<String> = pages
+            .iter()
+            .map(|p| {
+                PathBuf::from(&p.image_url)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(page_names, vec!["1.png", "2.png", "10.png"]);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

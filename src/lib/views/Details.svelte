@@ -60,13 +60,13 @@
 
       // Fetch enriched details from source
       try {
-        const wasCompleted = manga.status === 'COMPLETED';
+        const prevUserStatus = manga.user_status || null;
         const enriched = await invoke('get_manga_details', {
           sourceId: manga.source_id,
           manga: plainSnapshot(manga),
         });
-        if (wasCompleted) {
-          enriched.status = 'COMPLETED';
+        if (!enriched.user_status && prevUserStatus) {
+          enriched.user_status = prevUserStatus;
         }
         manga = enriched;
         appState.activeManga = enriched;
@@ -161,14 +161,14 @@
 
   async function handleToggleStatus() {
     if (!manga) return;
-    const nextStatus = manga.status === 'COMPLETED' ? 'READING' : 'COMPLETED';
+    const nextStatus = manga.user_status === 'COMPLETED' ? 'READING' : 'COMPLETED';
     try {
       await invoke('set_manga_status', {
         mangaId: manga.id,
         status: nextStatus,
         manga: plainSnapshot(manga),
       });
-      manga.status = nextStatus;
+      manga = { ...manga, user_status: nextStatus };
       appState.activeManga = { ...plainSnapshot(manga) };
       notify(`Status: ${nextStatus === 'COMPLETED' ? 'Completed' : 'Reading'}`);
     } catch (e) {
@@ -313,8 +313,8 @@
               <Play size={18} fill="currentColor" />
               <span>{progress ? 'Continue Reading' : 'Start Reading'}</span>
             </button>
-            <button class="status-btn" class:completed={manga.status === 'COMPLETED'} on:click={handleToggleStatus} title="Toggle Reading or Completed status">
-              {#if manga.status === 'COMPLETED'}
+            <button class="status-btn" class:completed={manga.user_status === 'COMPLETED'} on:click={handleToggleStatus} title="Toggle Reading or Completed status">
+              {#if manga.user_status === 'COMPLETED'}
                 <CheckCircle size={16} />
                 <span>Completed</span>
               {:else}

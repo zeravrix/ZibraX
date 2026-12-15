@@ -35,7 +35,7 @@
     showMenu = true;
   }
 
-  $: isCompleted = manga.status === 'COMPLETED';
+  $: isCompleted = manga.user_status === 'COMPLETED';
   $: menuItems = [
     {
       label: isFavorite ? "Remove from Favourites" : "Add to Favourites",

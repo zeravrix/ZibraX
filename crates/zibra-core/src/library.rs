@@ -36,6 +36,7 @@ impl LibraryStore {
                  artist TEXT,
                  genres_json TEXT NOT NULL DEFAULT '[]',
                  status TEXT,
+                 user_status TEXT,
                  cached_chapter_count INTEGER,
                  url TEXT,
                  is_manhwa INTEGER NOT NULL DEFAULT 1,
@@ -53,6 +54,7 @@ impl LibraryStore {
                  artist TEXT,
                  genres_json TEXT NOT NULL DEFAULT '[]',
                  status TEXT,
+                 user_status TEXT,
                  cached_chapter_count INTEGER,
                  url TEXT,
                  is_manhwa INTEGER NOT NULL DEFAULT 1,
@@ -140,6 +142,25 @@ impl LibraryStore {
         // Idempotent migration for existing databases created before total_pages existed
         let _ = conn.execute("ALTER TABLE reading_progress ADD COLUMN total_pages INTEGER", []);
         let _ = conn.execute("ALTER TABLE chapter_progress ADD COLUMN total_pages INTEGER", []);
+        // Separate user reading mark from source publication status, migrating old values once
+        if conn
+            .execute("ALTER TABLE library_manga ADD COLUMN user_status TEXT", [])
+            .is_ok()
+        {
+            let _ = conn.execute(
+                "UPDATE library_manga SET user_status = UPPER(status) WHERE UPPER(status) IN ('READING', 'COMPLETED')",
+                [],
+            );
+        }
+        if conn
+            .execute("ALTER TABLE history_manga ADD COLUMN user_status TEXT", [])
+            .is_ok()
+        {
+            let _ = conn.execute(
+                "UPDATE history_manga SET user_status = UPPER(status) WHERE UPPER(status) IN ('READING', 'COMPLETED')",
+                [],
+            );
+        }
     }
 
     /// Exports a self-contained SQLite snapshot (including WAL changes) via `VACUUM INTO`.
@@ -186,7 +207,7 @@ impl LibraryStore {
     pub fn list_favorites(&self) -> Vec<Manga> {
         let conn = self.conn.lock();
         let mut stmt = match conn.prepare(
-            "SELECT id, title, cover_url, description, source_id, author, artist, genres_json, status, cached_chapter_count, url, is_manhwa
+            "SELECT id, title, cover_url, description, source_id, author, artist, genres_json, status, cached_chapter_count, url, is_manhwa, user_status
              FROM library_manga ORDER BY title COLLATE NOCASE ASC",
         ) {
             Ok(s) => s,
@@ -201,7 +222,7 @@ impl LibraryStore {
     pub fn list_history(&self) -> Vec<Manga> {
         let conn = self.conn.lock();
         let mut stmt = match conn.prepare(
-            "SELECT id, title, cover_url, description, source_id, author, artist, genres_json, status, cached_chapter_count, url, is_manhwa
+            "SELECT id, title, cover_url, description, source_id, author, artist, genres_json, status, cached_chapter_count, url, is_manhwa, user_status
              FROM history_manga ORDER BY last_accessed DESC LIMIT 250",
         ) {
             Ok(s) => s,
@@ -211,6 +232,21 @@ impl LibraryStore {
         stmt.query_map([], Self::row_to_manga)
             .map(|rows| rows.filter_map(Result::ok).collect())
             .unwrap_or_default()
+    }
+
+    pub fn get_user_status(&self, manga_id: &str) -> Option<String> {
+        let conn = self.conn.lock();
+        conn.query_row(
+            "SELECT COALESCE(
+                (SELECT user_status FROM library_manga WHERE id = ?1),
+                (SELECT user_status FROM history_manga WHERE id = ?1)
+             )",
+            params![manga_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .ok()
+        .flatten()
+        .filter(|s| !s.is_empty())
     }
 
     pub fn is_favorite(&self, manga_id: &str) -> bool {
@@ -230,8 +266,8 @@ impl LibraryStore {
         let genres_json = serde_json::to_string(&manga.genres).unwrap_or_else(|_| "[]".to_string());
         let now = Utc::now().timestamp_millis();
         conn.execute(
-            "INSERT INTO library_manga (id, title, cover_url, description, source_id, author, artist, genres_json, status, cached_chapter_count, url, is_manhwa, added_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+            "INSERT INTO library_manga (id, title, cover_url, description, source_id, author, artist, genres_json, status, cached_chapter_count, url, is_manhwa, added_at, user_status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, COALESCE(?14, (SELECT user_status FROM history_manga WHERE id = ?1)))
              ON CONFLICT(id) DO UPDATE SET
                  title = excluded.title,
                  cover_url = COALESCE(excluded.cover_url, library_manga.cover_url),
@@ -242,7 +278,8 @@ impl LibraryStore {
                  status = COALESCE(excluded.status, library_manga.status),
                  cached_chapter_count = COALESCE(excluded.cached_chapter_count, library_manga.cached_chapter_count),
                  url = COALESCE(excluded.url, library_manga.url),
-                 is_manhwa = excluded.is_manhwa",
+                 is_manhwa = excluded.is_manhwa,
+                 user_status = COALESCE(library_manga.user_status, excluded.user_status)",
             params![
                 manga.id,
                 manga.title,
@@ -257,6 +294,7 @@ impl LibraryStore {
                 manga.url,
                 if manga.is_manhwa { 1 } else { 0 },
                 now,
+                manga.user_status,
             ],
         )?;
         Ok(())
@@ -332,11 +370,11 @@ impl LibraryStore {
         }
         let conn = self.conn.lock();
         conn.execute(
-            "UPDATE library_manga SET status = ?1 WHERE id = ?2",
+            "UPDATE library_manga SET user_status = ?1 WHERE id = ?2",
             params![status, manga_id],
         )?;
         conn.execute(
-            "UPDATE history_manga SET status = ?1 WHERE id = ?2",
+            "UPDATE history_manga SET user_status = ?1 WHERE id = ?2",
             params![status, manga_id],
         )?;
         Ok(())
@@ -357,8 +395,8 @@ impl LibraryStore {
         let genres_json = serde_json::to_string(&manga.genres).unwrap_or_else(|_| "[]".to_string());
         let now = Utc::now().timestamp_millis();
         let _ = conn.execute(
-            "INSERT INTO history_manga (id, title, cover_url, description, source_id, author, artist, genres_json, status, cached_chapter_count, url, is_manhwa, last_accessed)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+            "INSERT INTO history_manga (id, title, cover_url, description, source_id, author, artist, genres_json, status, cached_chapter_count, url, is_manhwa, last_accessed, user_status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, COALESCE(?14, (SELECT user_status FROM library_manga WHERE id = ?1)))
              ON CONFLICT(id) DO UPDATE SET
                  title = excluded.title,
                  cover_url = CASE 
@@ -372,13 +410,11 @@ impl LibraryStore {
                  description = CASE WHEN excluded.description != '' THEN excluded.description ELSE history_manga.description END,
                  author = COALESCE(excluded.author, history_manga.author),
                  genres_json = CASE WHEN excluded.genres_json != '[]' THEN excluded.genres_json ELSE history_manga.genres_json END,
-                 status = CASE
-                     WHEN history_manga.status = 'COMPLETED' THEN history_manga.status
-                     ELSE COALESCE(excluded.status, history_manga.status)
-                 END,
+                 status = COALESCE(excluded.status, history_manga.status),
                  url = COALESCE(excluded.url, history_manga.url),
                  is_manhwa = excluded.is_manhwa,
-                 last_accessed = excluded.last_accessed",
+                 last_accessed = excluded.last_accessed,
+                 user_status = COALESCE(history_manga.user_status, excluded.user_status)",
             params![
                 manga.id,
                 manga.title,
@@ -393,6 +429,7 @@ impl LibraryStore {
                 manga.url,
                 if manga.is_manhwa { 1 } else { 0 },
                 now,
+                manga.user_status,
             ],
         );
     }
@@ -505,7 +542,7 @@ impl LibraryStore {
         let conn = self.conn.lock();
         conn.query_row(
             "SELECT h.id, h.title, h.cover_url, h.description, h.source_id, h.author, h.artist,
-                    h.genres_json, h.status, h.cached_chapter_count, h.url, h.is_manhwa,
+                    h.genres_json, h.status, h.cached_chapter_count, h.url, h.is_manhwa, h.user_status,
                     r.manga_id, r.chapter_id, r.page_index, r.total_pages, r.scroll_offset_y, r.chapter_number, r.updated_at
              FROM history_manga h
              INNER JOIN reading_progress r ON h.id = r.manga_id
@@ -515,13 +552,13 @@ impl LibraryStore {
             |row| {
                 let manga = Self::row_to_manga(row)?;
                 let progress = ReadingProgress {
-                    manga_id: row.get(12)?,
-                    chapter_id: row.get(13)?,
-                    page_index: row.get::<_, i64>(14)?.max(0) as usize,
-                    total_pages: row.get::<_, Option<i64>>(15)?.filter(|&v| v > 0).map(|v| v as usize),
-                    scroll_offset_y: row.get(16)?,
-                    chapter_number: row.get(17)?,
-                    updated_at: row.get(18)?,
+                    manga_id: row.get(13)?,
+                    chapter_id: row.get(14)?,
+                    page_index: row.get::<_, i64>(15)?.max(0) as usize,
+                    total_pages: row.get::<_, Option<i64>>(16)?.filter(|&v| v > 0).map(|v| v as usize),
+                    scroll_offset_y: row.get(17)?,
+                    chapter_number: row.get(18)?,
+                    updated_at: row.get(19)?,
                 };
                 Ok((manga, progress))
             },
@@ -543,6 +580,7 @@ impl LibraryStore {
             artist: row.get::<_, Option<String>>(6)?.filter(|s| !s.is_empty()),
             genres,
             status: row.get::<_, Option<String>>(8)?.filter(|s| !s.is_empty()),
+            user_status: row.get::<_, Option<String>>(12)?.filter(|s| !s.is_empty()),
             cached_chapter_count: row.get(9)?,
             url: row.get::<_, Option<String>>(10)?.filter(|s| !s.is_empty()),
             is_manhwa: row.get::<_, i32>(11)? != 0,
@@ -622,6 +660,11 @@ impl LibraryStore {
             .unwrap_or_default();
         let is_manhwa = Manga::detect_manhwa(&title, &id, &genres);
         let raw_source = map.get("sourceId").map(String::as_str).unwrap_or("MANGADEX");
+        let raw_status = map.get("status").cloned().filter(|s| !s.is_empty());
+        let user_status = raw_status
+            .as_deref()
+            .filter(|s| matches!(s.to_ascii_uppercase().as_str(), "READING" | "COMPLETED"))
+            .map(|s| s.to_ascii_uppercase());
         Some(Manga {
             id: id.clone(),
             title,
@@ -631,7 +674,8 @@ impl LibraryStore {
             author: map.get("author").cloned().filter(|s| !s.is_empty()),
             artist: map.get("artist").cloned().filter(|s| !s.is_empty()),
             genres,
-            status: map.get("status").cloned().filter(|s| !s.is_empty()),
+            status: raw_status,
+            user_status,
             cached_chapter_count: map.get("cachedChapterCount").and_then(|c| c.parse().ok()),
             url: map.get("url").cloned().or(Some(id)),
             is_manhwa,

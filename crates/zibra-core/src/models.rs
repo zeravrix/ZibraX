@@ -13,9 +13,54 @@ pub struct Manga {
     pub artist: Option<String>,
     pub genres: Vec<String>,
     pub status: Option<String>,
+    #[serde(default)]
+    pub user_status: Option<String>,
     pub cached_chapter_count: Option<u32>,
     pub url: Option<String>,
     pub is_manhwa: bool,
+}
+
+pub const NSFW_EXPLICIT_WORDS: &[&str] = &[
+    "18+", "+18", "nsfw", "hentai", "erotica", "erotic", "ecchi", "uncensored", "doujin",
+    "futanari", "pornhwa", "manhwa18", "manga18", "webtoon18", "yaoi", "hanime", "dewasa",
+    "للكبار", "اباحي",
+];
+
+pub const NSFW_TAG_WORDS: &[&str] = &[
+    "r18", "xxx", "smut", "porn", "adult", "mature", "milf", "yuri", "bara",
+];
+
+pub const NSFW_SOURCE_HOSTS: &[&str] = &[
+    "nhentai", "hitomi", "imhentai", "e-hentai", "exhentai", "simply-hentai", "asmhentai",
+    "wnacg", "18comic", "jmcomic", "comic18", "multporn", "8muses", "luscious", "pururin",
+    "tsumino", "allporncomic", "myreadingmanga", "toomics", "harimanga", "toonily",
+    "templetoons", "hiperdex", "manhwaden", "manytoon",
+];
+
+pub fn contains_whole_word(haystack_lower: &str, needle: &str) -> bool {
+    for (idx, _) in haystack_lower.match_indices(needle) {
+        let before_ok = haystack_lower[..idx]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        let after_ok = haystack_lower[idx + needle.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric());
+        if before_ok && after_ok {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn is_nsfw_source_text(id: &str, name: &str, base_url: &str) -> bool {
+    let combined = format!("{} {} {}", id, name, base_url).to_lowercase();
+    NSFW_EXPLICIT_WORDS
+        .iter()
+        .chain(NSFW_TAG_WORDS.iter())
+        .chain(NSFW_SOURCE_HOSTS.iter())
+        .any(|k| contains_whole_word(&combined, k))
 }
 
 impl Manga {
@@ -38,6 +83,7 @@ impl Manga {
                 Vec::new()
             },
             status: None,
+            user_status: None,
             cached_chapter_count: None,
             url: Some(id_str),
             is_manhwa,
@@ -71,20 +117,32 @@ impl Manga {
     }
 
     pub fn is_nsfw(&self) -> bool {
-        const KEYWORDS: &[&str] = &[
-            "18+", "+18", "r18", "nsfw", "hentai", "adult", "erotica", "erotic", "smut", "porn",
-            "xxx", "ecchi", "mature", "milf", "uncensored", "doujin", "yaoi", "yuri", "bara",
-            "futanari", "manhwa18", "manga18", "webtoon18", "toomics", "harimanga", "toonily",
-            "templetoons", "pornhwa", "للكبار", "اباحي",
-        ];
-        let combined = format!(
-            "{} {} {} {}",
-            self.title.to_lowercase(),
-            self.url.as_deref().unwrap_or(&self.id).to_lowercase(),
-            self.source_id.to_lowercase(),
-            self.genres.join(" ").to_lowercase()
-        );
-        KEYWORDS.iter().any(|k| combined.contains(k))
+        let title_lower = self.title.to_lowercase();
+        if NSFW_EXPLICIT_WORDS
+            .iter()
+            .any(|k| contains_whole_word(&title_lower, k))
+        {
+            return true;
+        }
+        let genres_lower = self.genres.join(" ").to_lowercase();
+        if NSFW_EXPLICIT_WORDS
+            .iter()
+            .chain(NSFW_TAG_WORDS.iter())
+            .any(|k| contains_whole_word(&genres_lower, k))
+        {
+            return true;
+        }
+        let meta_lower = format!(
+            "{} {}",
+            self.url.as_deref().unwrap_or(&self.id),
+            self.source_id
+        )
+        .to_lowercase();
+        NSFW_EXPLICIT_WORDS
+            .iter()
+            .chain(NSFW_TAG_WORDS.iter())
+            .chain(NSFW_SOURCE_HOSTS.iter())
+            .any(|k| contains_whole_word(&meta_lower, k))
     }
 }
 

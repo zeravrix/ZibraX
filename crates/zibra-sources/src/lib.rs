@@ -27,63 +27,7 @@ pub trait Source: Send + Sync {
         if self.tags().contains(&SourceTag::Nsfw) {
             return true;
         }
-        let combined = format!(
-            "{} {} {}",
-            self.id().to_lowercase(),
-            self.name().to_lowercase(),
-            self.base_url().to_lowercase()
-        );
-        const ADULT_KEYWORDS: &[&str] = &[
-            "18+",
-            "+18",
-            "r18",
-            "nsfw",
-            "hentai",
-            "adult",
-            "erotica",
-            "erotic",
-            "smut",
-            "ecchi",
-            "porn",
-            "xxx",
-            "milf",
-            "yaoi",
-            "yuri",
-            "bara",
-            "futanari",
-            "doujin",
-            "hanime",
-            "dewasa",
-            "nhentai",
-            "hitomi",
-            "imhentai",
-            "e-hentai",
-            "exhentai",
-            "simply-hentai",
-            "asmhentai",
-            "wnacg",
-            "18comic",
-            "jmcomic",
-            "comic18",
-            "manhwa18",
-            "manga18",
-            "webtoon18",
-            "multporn",
-            "8muses",
-            "luscious",
-            "pururin",
-            "tsumino",
-            "allporncomic",
-            "myreadingmanga",
-            "toomics",
-            "harimanga",
-            "toonily",
-            "templetoons",
-            "hiperdex",
-            "manhwaden",
-            "manytoon",
-        ];
-        ADULT_KEYWORDS.iter().any(|k| combined.contains(k))
+        zibra_core::is_nsfw_source_text(self.id(), self.name(), self.base_url())
     }
 
     fn icon_url(&self) -> String {
