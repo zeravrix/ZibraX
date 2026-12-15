@@ -281,10 +281,11 @@
     if (!manga || !chapter) return;
     if (orderedChapters.length === 0) {
       try {
-        const fetched = await invoke('get_chapters', {
+        const res = await invoke('get_chapters', {
           sourceId: manga.source_id,
           manga,
         });
+        const fetched = Array.isArray(res) ? res : (res?.chapters || []);
         orderedChapters = toChronologicalChapters(fetched);
       } catch (e) {
         console.warn('Background chapter list fetch failed:', e);

@@ -1,8 +1,9 @@
 use crate::extractor::{
     extract_best_image_url, extract_chapter_pages, extract_element_upload_date,
-    fetch_html_resilient, is_host_unavailable, parse_chapter_number, resolve_url,
+    fetch_html_resilient, is_host_unavailable, paginate_chapters, parse_chapter_number,
+    resolve_url, ChapterPageOutput,
 };
-use crate::{MangaPageResult, Source};
+use crate::{ChapterBatch, MangaPageResult, Source};
 use async_trait::async_trait;
 use scraper::{ElementRef, Html, Selector};
 use std::collections::{HashMap, HashSet};
@@ -385,55 +386,69 @@ impl Source for GenericHtmlEngine {
     }
 
     async fn chapters(&self, manga: &Manga) -> anyhow::Result<Vec<Chapter>> {
-        let mut list = Vec::new();
-        let mut seen = HashSet::new();
-        let mut visited_pages = HashSet::new();
-        let mut next_url = Some(manga.id.clone());
+        self.chapters_streamed(manga, &|_| {})
+            .await
+            .map(|batch| batch.chapters)
+    }
 
-        for page_idx in 0..100 {
-            let Some(page_url) = next_url.take() else { break };
-            if !visited_pages.insert(page_url.clone()) {
-                break;
-            }
-            let html = match self.fetch_html(&page_url).await {
-                Ok(h) => h,
-                Err(e) if page_idx == 0 => return Err(e),
-                Err(_) => break,
-            };
-            let doc = Html::parse_document(&html);
-            let ch_sel = &*CH_LINK_SEL;
-            let mut added = 0usize;
+    async fn chapters_streamed(
+        &self,
+        manga: &Manga,
+        on_chunk: &(dyn Fn(Vec<Chapter>) + Send + Sync),
+    ) -> anyhow::Result<ChapterBatch> {
+        let manga_id = manga.id.clone();
+        let res = paginate_chapters(
+            manga_id.clone(),
+            100,
+            std::time::Duration::ZERO,
+            |_, url| async move { self.fetch_html(&url).await },
+            |_, page_url, html| {
+                let doc = Html::parse_document(html);
+                let ch_sel = &*CH_LINK_SEL;
+                let mut chapters = Vec::new();
+                let mut seen = HashSet::new();
 
-            for link in doc.select(&ch_sel) {
-                let Some(href) = link.value().attr("href") else { continue };
-                let Some(full_url) = resolve_url(&page_url, href) else { continue };
-                if full_url == manga.id || !seen.insert(full_url.clone()) {
-                    continue;
+                for link in doc.select(ch_sel) {
+                    let Some(href) = link.value().attr("href") else { continue };
+                    let Some(full_url) = resolve_url(page_url, href) else { continue };
+                    if full_url == manga_id || !seen.insert(full_url.clone()) {
+                        continue;
+                    }
+                    let title = link.text().collect::<String>().trim().to_string();
+                    let label = if title.is_empty() {
+                        full_url
+                            .trim_end_matches('/')
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or("Chapter")
+                            .to_string()
+                    } else {
+                        title
+                    };
+                    let num = parse_chapter_number(&label);
+                    let mut ch = Chapter::new(full_url, manga_id.clone(), label, num, &self.id);
+                    ch.upload_date = extract_element_upload_date(link, &CH_DATE_SEL);
+                    chapters.push(ch);
                 }
-                let title = link.text().collect::<String>().trim().to_string();
-                let label = if title.is_empty() {
-                    full_url.trim_end_matches('/').rsplit('/').next().unwrap_or("Chapter").to_string()
-                } else {
-                    title
-                };
-                let num = parse_chapter_number(&label);
-                let mut ch = Chapter::new(full_url, manga.id.clone(), label, num, &self.id);
-                ch.upload_date = extract_element_upload_date(link, &CH_DATE_SEL);
-                list.push(ch);
-                added += 1;
-            }
 
-            if added == 0 {
-                break;
-            }
-            next_url = doc
-                .select(&NEXT_PAGE_SEL)
-                .next()
-                .and_then(|a| a.value().attr("href"))
-                .and_then(|href| resolve_url(&page_url, href))
-                .filter(|u| !visited_pages.contains(u));
-        }
-        Ok(list)
+                let next_target = doc
+                    .select(&NEXT_PAGE_SEL)
+                    .next()
+                    .and_then(|a| a.value().attr("href"))
+                    .and_then(|href| resolve_url(page_url, href));
+
+                ChapterPageOutput {
+                    chapters,
+                    next_target,
+                }
+            },
+            on_chunk,
+        )
+        .await?;
+        Ok(ChapterBatch {
+            chapters: res.chapters,
+            incomplete: res.incomplete,
+        })
     }
 
     async fn pages(&self, chapter: &Chapter) -> anyhow::Result<Vec<MangaPage>> {
@@ -463,5 +478,81 @@ mod tests {
         assert_eq!(popular[0], "https://x.test/comics/?order=popular");
         let unsorted = latest.iter().position(|u| u == "https://x.test/comics/").unwrap();
         assert!(unsorted > 2);
+    }
+
+    #[tokio::test]
+    async fn generic_html_streams_page1_and_marks_incomplete_after_retry() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let p2_hits = Arc::new(AtomicUsize::new(0));
+        let p2_hits_srv = p2_hits.clone();
+
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let p2_hits_req = p2_hits_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    let (status, body) = if path.contains("page=2") {
+                        p2_hits_req.fetch_add(1, Ordering::SeqCst);
+                        ("500 Internal Server Error", "err".to_string())
+                    } else {
+                        (
+                            "200 OK",
+                            format!(
+                                r#"<html><body>
+                                    <ul class="list-chapter"><li><a href="http://{addr}/ch/10">Chapter 10</a></li></ul>
+                                    <a rel="next" href="http://{addr}/manga/x?page=2">Next</a>
+                                </body></html>"#
+                            ),
+                        )
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        status,
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let e = GenericHtmlEngine::new(
+            "T",
+            "T",
+            format!("http://{}", addr),
+            "en",
+            1,
+            vec![],
+            reqwest::Client::new(),
+        );
+        let manga = Manga::new(format!("http://{}/manga/x", addr), "Test", "T");
+        let chunks = Arc::new(Mutex::new(Vec::<usize>::new()));
+        let chunks_cb = chunks.clone();
+        let batch = e
+            .chapters_streamed(&manga, &move |c| {
+                chunks_cb.lock().unwrap().push(c.len());
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(batch.chapters.len(), 1);
+        assert!(batch.incomplete, "failed page 2 after retry must set incomplete");
+        assert_eq!(p2_hits.load(Ordering::SeqCst), 2, "must retry failed page 2 once");
+        assert_eq!(*chunks.lock().unwrap(), vec![1]);
+        srv.abort();
     }
 }

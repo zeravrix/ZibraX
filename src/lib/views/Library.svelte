@@ -136,7 +136,8 @@
     const nowMs = Date.now();
     return mapConcurrent(favs, 6, async (m) => {
       try {
-        const chs = await invoke('get_chapters', { sourceId: m.source_id, manga: plainSnapshot(m) });
+        const res = await invoke('get_chapters', { sourceId: m.source_id, manga: plainSnapshot(m) });
+        const chs = Array.isArray(res) ? res : (res?.chapters || []);
         if (chs && chs.length > 0) {
           const chrono = toChronologicalChapters(chs);
           const newestRaw = chrono[chrono.length - 1] || chs[0];
@@ -198,7 +199,8 @@
     if (tracked.length === 0) return;
     await mapConcurrent(tracked, 4, async (m) => {
       try {
-        const chs = await invoke('get_chapters', { sourceId: m.source_id, manga: plainSnapshot(m) });
+        const res = await invoke('get_chapters', { sourceId: m.source_id, manga: plainSnapshot(m) });
+        const chs = Array.isArray(res) ? res : (res?.chapters || []);
         if (chs && chs.length > 0) {
           const prev = summaries[m.id] || {};
           const ratio = computeMangaProgressRatio({ ...prev, cached_chapter_count: chs.length });

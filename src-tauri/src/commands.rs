@@ -307,12 +307,21 @@ pub async fn get_manga_details(
     Ok(details)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChapterListDto {
+    pub chapters: Vec<Chapter>,
+    pub incomplete: bool,
+}
+
 #[tauri::command]
 pub async fn get_chapters(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     source_id: String,
     manga: Manga,
-) -> Result<Vec<Chapter>, String> {
+    request_id: Option<String>,
+) -> Result<ChapterListDto, String> {
+    use tauri::Emitter;
     let nsfw_enabled = state.settings_store.load().nsfw_enabled;
     let src = state
         .registry()
@@ -323,13 +332,34 @@ pub async fn get_chapters(
         return Err("NSFW content is disabled in Settings".to_string());
     }
 
-    let chapters = src.chapters(&manga).await.map_err(|e| e.to_string())?;
-    if !chapters.is_empty() {
+    let req_id = request_id.clone();
+    let manga_id = manga.id.clone();
+    let batch = src
+        .chapters_streamed(&manga, &|chunk| {
+            if let Some(ref rid) = req_id {
+                if !chunk.is_empty() {
+                    let _ = app.emit(
+                        "chapters-chunk",
+                        serde_json::json!({
+                            "request_id": rid,
+                            "manga_id": manga_id,
+                            "chapters": chunk,
+                        }),
+                    );
+                }
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    if !batch.chapters.is_empty() {
         state
             .library
-            .update_cached_chapter_count(&manga.id, chapters.len() as u32);
+            .update_cached_chapter_count(&manga.id, batch.chapters.len() as u32);
     }
-    Ok(chapters)
+    Ok(ChapterListDto {
+        chapters: batch.chapters,
+        incomplete: batch.incomplete,
+    })
 }
 
 #[tauri::command]

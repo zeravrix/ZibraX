@@ -14,6 +14,12 @@ pub struct MangaPageResult {
     pub has_next_page: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct ChapterBatch {
+    pub chapters: Vec<Chapter>,
+    pub incomplete: bool,
+}
+
 #[async_trait]
 pub trait Source: Send + Sync {
     fn id(&self) -> &str;
@@ -43,5 +49,21 @@ pub trait Source: Send + Sync {
     async fn search(&self, page: u32, query: &str) -> anyhow::Result<MangaPageResult>;
     async fn details(&self, manga: &Manga) -> anyhow::Result<Manga>;
     async fn chapters(&self, manga: &Manga) -> anyhow::Result<Vec<Chapter>>;
+
+    async fn chapters_streamed(
+        &self,
+        manga: &Manga,
+        on_chunk: &(dyn Fn(Vec<Chapter>) + Send + Sync),
+    ) -> anyhow::Result<ChapterBatch> {
+        let chapters = self.chapters(manga).await?;
+        if !chapters.is_empty() {
+            on_chunk(chapters.clone());
+        }
+        Ok(ChapterBatch {
+            chapters,
+            incomplete: false,
+        })
+    }
+
     async fn pages(&self, chapter: &Chapter) -> anyhow::Result<Vec<MangaPage>>;
 }

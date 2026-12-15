@@ -29,10 +29,11 @@
     if (!recentManga) return;
     if (recentProgress && recentProgress.chapter_id) {
       try {
-        const chapters = await invoke('get_chapters', {
+        const res = await invoke('get_chapters', {
           sourceId: recentManga.source_id,
           manga: plainSnapshot(recentManga),
         });
+        const chapters = Array.isArray(res) ? res : (res?.chapters || []);
         if (chapters && chapters.length > 0) {
           const targetChapter = chapters.find(c => c.id === recentProgress.chapter_id) || chapters[0];
           openReader(recentManga, targetChapter, recentProgress.page_index || 0, chapters);

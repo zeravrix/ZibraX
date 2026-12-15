@@ -3,7 +3,7 @@ use regex::Regex;
 use scraper::{ElementRef, Html, Selector};
 use std::collections::{HashMap, HashSet};
 use url::Url;
-use zibra_core::{MangaPage, DEFAULT_PLATFORM, DEFAULT_USER_AGENT};
+use zibra_core::{Chapter, MangaPage, DEFAULT_PLATFORM, DEFAULT_USER_AGENT};
 
 pub use zibra_core::{
     clear_domain_cookie, lookup_domain_cookie, lookup_domain_user_agent, set_domain_cookie,
@@ -64,6 +64,99 @@ impl std::error::Error for HostUnavailable {}
 
 pub fn is_host_unavailable(e: &anyhow::Error) -> bool {
     e.downcast_ref::<HostUnavailable>().is_some()
+}
+
+#[derive(Debug, Clone)]
+pub struct ChapterPageOutput {
+    pub chapters: Vec<Chapter>,
+    pub next_target: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PaginatedChapters {
+    pub chapters: Vec<Chapter>,
+    pub incomplete: bool,
+}
+
+/// Shared chapter-list pagination helper: emits page 1 immediately, paces/retries subsequent
+/// pages once on failure, and marks `incomplete` instead of silently truncating.
+pub async fn paginate_chapters<F, Fut, P>(
+    initial_target: String,
+    max_pages: usize,
+    inter_page_delay: std::time::Duration,
+    mut fetch_page: F,
+    mut parse_page: P,
+    on_chunk: &(dyn Fn(Vec<Chapter>) + Send + Sync),
+) -> anyhow::Result<PaginatedChapters>
+where
+    F: FnMut(usize, String) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<String>>,
+    P: FnMut(usize, &str, &str) -> ChapterPageOutput,
+{
+    let mut seen_ids = HashSet::new();
+    let mut visited_targets = HashSet::new();
+    let mut collected = Vec::new();
+    let mut incomplete = false;
+    let mut next_target = Some(initial_target);
+
+    for page_idx in 0..max_pages {
+        let Some(target) = next_target.take() else {
+            break;
+        };
+        if !visited_targets.insert(target.clone()) {
+            break;
+        }
+        if page_idx > 0 && !inter_page_delay.is_zero() {
+            tokio::time::sleep(inter_page_delay).await;
+        }
+
+        let html = if page_idx == 0 {
+            fetch_page(0, target.clone()).await?
+        } else {
+            match fetch_page(page_idx, target.clone()).await {
+                Ok(h) => h,
+                Err(first_err) => {
+                    let msg = first_err.to_string();
+                    let skip_retry = msg.contains("Cloudflare verification required")
+                        || msg.contains("Connection refused")
+                        || msg.contains("tcp connect error");
+                    if skip_retry {
+                        incomplete = true;
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                    match fetch_page(page_idx, target.clone()).await {
+                        Ok(h) => h,
+                        Err(_) => {
+                            incomplete = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        };
+
+        let parsed = parse_page(page_idx, &target, &html);
+        let mut new_chapters = Vec::new();
+        for ch in parsed.chapters {
+            if seen_ids.insert(ch.id.clone()) {
+                new_chapters.push(ch);
+            }
+        }
+        if new_chapters.is_empty() {
+            break;
+        }
+        on_chunk(new_chapters.clone());
+        collected.extend(new_chapters);
+        next_target = parsed
+            .next_target
+            .filter(|t| !t.is_empty() && !visited_targets.contains(t));
+    }
+
+    Ok(PaginatedChapters {
+        chapters: collected,
+        incomplete,
+    })
 }
 
 pub fn parse_chapter_number(text: &str) -> Option<f32> {

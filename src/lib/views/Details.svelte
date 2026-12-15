@@ -1,6 +1,7 @@
 <script>
   import { onDestroy, onMount, tick } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
+  import { listen } from '@tauri-apps/api/event';
   import { appState, goBack, openReader, notify, toChronologicalChapters, mediaUrl, plainSnapshot } from '../stores/app.svelte.js';
   import { computeMangaProgressRatio, computeVirtualWindow, findChapterJumpIndex } from '../utils/readerNav.js';
   import CloudflareGate from '../components/CloudflareGate.svelte';
@@ -14,6 +15,10 @@
   let manga = appState.activeManga;
   let chapters = [];
   let chaptersError = null;
+  let chaptersIncomplete = false;
+  let chaptersStreaming = false;
+  let activeChapterReqId = null;
+  let unlistenChunks = null;
   let loading = true;
   let isFavorite = false;
   let progress = null;
@@ -49,10 +54,20 @@
     } catch (_) {}
   }
 
+  function mergeChapterChunk(existing, incoming) {
+    if (!Array.isArray(incoming) || incoming.length === 0) return existing;
+    const seen = new Set(existing.map(c => c.id));
+    const added = incoming.filter(c => !seen.has(c.id));
+    return added.length > 0 ? [...existing, ...added] : existing;
+  }
+
   async function loadDetails() {
     if (!manga) return;
     loading = true;
     chaptersError = null;
+    chaptersIncomplete = false;
+    chaptersStreaming = false;
+    chapters = [];
     try {
       invoke('record_history', { manga: plainSnapshot(manga) }).catch(() => {});
       isFavorite = await invoke('is_favorite', { mangaId: manga.id });
@@ -75,18 +90,28 @@
         console.warn('Enriched details fetch note:', e);
       }
 
-      // Fetch chapters & badges
+      // Fetch chapters (streaming page 1 immediately, appending remaining pages)
+      const reqId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      activeChapterReqId = reqId;
+      chaptersStreaming = true;
       try {
-        chapters = await invoke('get_chapters', {
+        const res = await invoke('get_chapters', {
           sourceId: manga.source_id,
           manga: plainSnapshot(manga),
+          requestId: reqId,
         });
+        const list = Array.isArray(res) ? res : (res?.chapters || []);
+        chapters = list;
+        chaptersIncomplete = Boolean(res?.incomplete);
         if (chapters.length > 0) {
           manga = { ...manga, cached_chapter_count: chapters.length };
         }
       } catch (e) {
         chapters = [];
         chaptersError = String(e);
+      } finally {
+        chaptersStreaming = false;
+        if (activeChapterReqId === reqId) activeChapterReqId = null;
       }
       await refreshChapterBadges();
     } catch (e) {
@@ -238,6 +263,16 @@
 
   onMount(async () => {
     window.addEventListener('resize', syncVirtualMetrics);
+    unlistenChunks = await listen('chapters-chunk', (event) => {
+      const payload = event.payload || {};
+      if (!activeChapterReqId || payload.request_id !== activeChapterReqId) return;
+      const incoming = payload.chapters || [];
+      if (incoming.length > 0) {
+        chapters = mergeChapterChunk(chapters, incoming);
+        loading = false;
+        tick().then(syncVirtualMetrics);
+      }
+    });
     await loadDetails();
     await tick();
     syncVirtualMetrics();
@@ -245,6 +280,8 @@
 
   onDestroy(() => {
     window.removeEventListener('resize', syncVirtualMetrics);
+    unlistenChunks?.();
+    activeChapterReqId = null;
     if (scrollRaf !== null) cancelAnimationFrame(scrollRaf);
     if (highlightTimer) clearTimeout(highlightTimer);
   });
@@ -339,6 +376,14 @@
           <span class="source-alert-text">Source verification or network check required to load chapters.</span>
           <button type="button" class="source-alert-btn" on:click={handleSolveCloudflare}>
             Verify Source
+          </button>
+        </div>
+      {:else if chaptersIncomplete && !chaptersStreaming}
+        <div class="source-alert" role="status">
+          <ShieldAlert size={16} class="source-alert-icon" />
+          <span class="source-alert-text">Chapter list incomplete — some pages failed to load.</span>
+          <button type="button" class="source-alert-btn" on:click={loadDetails}>
+            Retry
           </button>
         </div>
       {/if}
