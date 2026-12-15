@@ -1,7 +1,7 @@
 use crate::models::{FeedCacheEntry, Manga, MangaProgressSummary, ReadingProgress};
 use chrono::Utc;
 use parking_lot::Mutex;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -115,9 +115,7 @@ impl LibraryStore {
              CREATE INDEX IF NOT EXISTS idx_feed_cache_upload ON feed_cache(COALESCE(upload_date, cached_at) DESC);",
         )?;
 
-        // Idempotent migration for existing databases created before total_pages existed
-        let _ = conn.execute("ALTER TABLE reading_progress ADD COLUMN total_pages INTEGER", []);
-        let _ = conn.execute("ALTER TABLE chapter_progress ADD COLUMN total_pages INTEGER", []);
+        Self::ensure_schema_migrations(&conn);
 
         let store = Self {
             root: root.to_path_buf(),
@@ -136,6 +134,49 @@ impl LibraryStore {
             let _ = fs::write(&marker, b"1");
         }
         Ok(store)
+    }
+
+    fn ensure_schema_migrations(conn: &Connection) {
+        // Idempotent migration for existing databases created before total_pages existed
+        let _ = conn.execute("ALTER TABLE reading_progress ADD COLUMN total_pages INTEGER", []);
+        let _ = conn.execute("ALTER TABLE chapter_progress ADD COLUMN total_pages INTEGER", []);
+    }
+
+    /// Exports a self-contained SQLite snapshot (including WAL changes) via `VACUUM INTO`.
+    pub fn export_snapshot(&self, dest_sqlite: &Path) -> anyhow::Result<()> {
+        if let Some(parent) = dest_sqlite.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let _ = fs::remove_file(dest_sqlite);
+        let dest_str = dest_sqlite
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("Backup destination path is not valid UTF-8"))?;
+        let conn = self.conn.lock();
+        conn.execute("VACUUM INTO ?1", params![dest_str])?;
+        Ok(())
+    }
+
+    /// Restores a SQLite snapshot into the open WAL connection via SQLite's online backup API.
+    pub fn restore_from_snapshot(&self, src_sqlite: &Path) -> anyhow::Result<()> {
+        let src_conn = Connection::open_with_flags(src_sqlite, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let has_library_table: Option<i64> = src_conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'library_manga'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if has_library_table.is_none() {
+            anyhow::bail!("Backup database is missing expected library_manga table");
+        }
+
+        let mut dst_conn = self.conn.lock();
+        {
+            let backup = rusqlite::backup::Backup::new(&src_conn, &mut *dst_conn)?;
+            backup.run_to_completion(100, std::time::Duration::from_millis(5), None)?;
+        }
+        Self::ensure_schema_migrations(&dst_conn);
+        Ok(())
     }
 
     pub fn root(&self) -> &Path {

@@ -123,6 +123,7 @@ fn default_auto_bg() -> bool {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppSettings {
     pub theme: AppTheme,
     pub color_theme: ColorTheme,

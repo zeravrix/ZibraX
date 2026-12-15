@@ -110,10 +110,15 @@ export async function loadSettings() {
 
 export async function updateSettings(newSettings) {
   const clean = plainSnapshot(newSettings);
+  if (clean && typeof clean === 'object') {
+    delete clean.custom_source_cookies;
+    delete clean.custom_source_user_agents;
+  }
   try {
-    await invoke('save_settings', { settings: clean });
-    appState.settings = clean;
-    applyTheme(clean);
+    const saved = await invoke('save_settings', { settings: clean });
+    const next = saved && typeof saved === 'object' ? saved : clean;
+    appState.settings = next;
+    applyTheme(next);
     return true;
   } catch (e) {
     console.error('Failed to save settings:', e);

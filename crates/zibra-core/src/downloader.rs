@@ -65,6 +65,29 @@ impl DesktopDownloader {
         &self.downloads_dir
     }
 
+    pub fn resolve_chapter_paths(
+        &self,
+        manga: &Manga,
+        chapter: &Chapter,
+    ) -> anyhow::Result<(PathBuf, PathBuf, PathBuf)> {
+        let safe_manga = sanitize_filename(&manga.title);
+        let safe_chapter = sanitize_filename(&chapter.title);
+        if matches!(safe_manga.as_str(), "." | "..") || matches!(safe_chapter.as_str(), "." | "..") {
+            anyhow::bail!("Refusing unsafe dot-segment path in download");
+        }
+        let stem = chapter_archive_stem(&safe_chapter, &chapter.id);
+        let manga_dir = self.downloads_dir.join(&safe_manga);
+        if manga_dir.parent() != Some(self.downloads_dir.as_path()) {
+            anyhow::bail!("Manga download path escaped downloads directory");
+        }
+        let temp_dir = manga_dir.join(format!(".tmp_{}", stem));
+        let target_cbz = manga_dir.join(format!("{}.cbz", stem));
+        if target_cbz.parent() != Some(manga_dir.as_path()) {
+            anyhow::bail!("Chapter download path escaped manga directory");
+        }
+        Ok((manga_dir, temp_dir, target_cbz))
+    }
+
     pub fn jobs(&self) -> Vec<DownloadJobState> {
         self.jobs.read().clone()
     }
@@ -258,10 +281,7 @@ impl DesktopDownloader {
             });
         }
 
-        let safe_manga = sanitize_filename(&manga.title);
-        let safe_chapter = sanitize_filename(&chapter.title);
-        let manga_dir = self.downloads_dir.join(&safe_manga);
-        let temp_dir = manga_dir.join(format!(".tmp_{}", safe_chapter));
+        let (manga_dir, temp_dir, target_cbz) = self.resolve_chapter_paths(&manga, &chapter)?;
         fs::create_dir_all(&temp_dir)?;
         self.ensure_local_cover(&manga, &manga_dir).await;
 
@@ -358,7 +378,6 @@ impl DesktopDownloader {
             archive_images.push(img);
         }
 
-        let target_cbz = manga_dir.join(format!("{}.cbz", safe_chapter));
         let comic_info = format!(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<ComicInfo>\n  <Series>{}</Series>\n  <Title>{}</Title>\n  <PageCount>{}</PageCount>\n</ComicInfo>",
             xml_escape(&manga.title),
@@ -626,19 +645,34 @@ fn find_local_cover(manga_dir: &Path) -> Option<PathBuf> {
     None
 }
 
-fn sanitize_filename(name: &str) -> String {
+fn short_id_hash(id: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in id.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{:012x}", hash & 0xffff_ffff_ffff)
+}
+
+fn chapter_archive_stem(safe_chapter_title: &str, chapter_id: &str) -> String {
+    let prefix: String = safe_chapter_title.chars().take(84).collect();
+    let suffix = short_id_hash(chapter_id);
+    format!("{}_{}", prefix, suffix)
+}
+
+pub fn sanitize_filename(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| {
-            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
                 '_'
             } else {
                 c
             }
         })
         .collect();
-    let trimmed = cleaned.trim();
-    if trimmed.is_empty() {
+    let trimmed = cleaned.trim().trim_start_matches('.');
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." || trimmed.chars().all(|c| c == '.') {
         "untitled".to_string()
     } else {
         trimmed.chars().take(100).collect()

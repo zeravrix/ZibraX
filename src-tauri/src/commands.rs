@@ -141,11 +141,24 @@ pub async fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, Str
     Ok(state.settings_store.load())
 }
 
+pub fn save_settings_inner(state: &AppState, settings: AppSettings) -> Result<AppSettings, String> {
+    let merged = state
+        .settings_store
+        .update(|existing| {
+            let cookies = std::mem::take(&mut existing.custom_source_cookies);
+            let user_agents = std::mem::take(&mut existing.custom_source_user_agents);
+            *existing = settings;
+            existing.custom_source_cookies = cookies;
+            existing.custom_source_user_agents = user_agents;
+        })
+        .map_err(|e| e.to_string())?;
+    state.reload_registry(&merged);
+    Ok(merged)
+}
+
 #[tauri::command]
-pub async fn save_settings(state: State<'_, AppState>, settings: AppSettings) -> Result<(), String> {
-    state.settings_store.save(&settings).map_err(|e| e.to_string())?;
-    state.reload_registry(&settings);
-    Ok(())
+pub async fn save_settings(state: State<'_, AppState>, settings: AppSettings) -> Result<AppSettings, String> {
+    save_settings_inner(&state, settings)
 }
 
 pub fn toggle_source_pin_inner(store: &zibra_core::AppSettingsStore, source_id: &str) -> Result<Vec<String>, String> {
@@ -492,7 +505,7 @@ pub async fn export_backup(state: State<'_, AppState>) -> Result<BackupExportDto
     let file_name = format!("zibra-backup-{}.zip", ts);
     let dest = state.app_dir.join("backups").join(&file_name);
     let manager = BackupManager::new(&state.app_dir);
-    manager.export_backup(&dest).map_err(|e| e.to_string())?;
+    manager.export_backup(&state.library, &dest).map_err(|e| e.to_string())?;
     let bytes = std::fs::read(&dest).map_err(|e| e.to_string())?;
     let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
     Ok(BackupExportDto {
@@ -514,7 +527,7 @@ pub async fn import_backup_bytes(
     let _ = std::fs::create_dir_all(&backups_dir);
     let tmp = backups_dir.join(format!("import_{}.zip.tmp", std::process::id()));
     std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
-    let res = BackupManager::new(&state.app_dir).import_backup(&tmp);
+    let res = BackupManager::new(&state.app_dir).import_backup(&state.library, &tmp);
     let _ = std::fs::remove_file(&tmp);
     let restored = res.map_err(|e| e.to_string())?;
     let settings = state.settings_store.load();
@@ -1193,6 +1206,97 @@ mod tests {
             updated_at: 1000,
         });
         assert!(library.read_chapter_ids("m1").contains("c1"));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_save_settings_preserves_cloudflare_session_fields() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "zibra_cmd_cf_preserve_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&temp_dir);
+
+        let settings_store = std::sync::Arc::new(zibra_core::AppSettingsStore::new(&temp_dir));
+        let library = std::sync::Arc::new(zibra_core::LibraryStore::new(&temp_dir).unwrap());
+        let cookie_jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
+        let http_client = reqwest::Client::builder()
+            .cookie_provider(cookie_jar.clone())
+            .build()
+            .unwrap();
+        let registry = std::sync::Arc::new(parking_lot::RwLock::new(std::sync::Arc::new(
+            zibra_sources::LiveSourceRegistry::new_with_client(http_client.clone()),
+        )));
+        let downloader = std::sync::Arc::new(zibra_core::DesktopDownloader::new_with_client(
+            &temp_dir,
+            2,
+            http_client.clone(),
+        ));
+        let reader_pipeline = std::sync::Arc::new(zibra_reader::ReaderPagePipeline::new_with_client(
+            &temp_dir,
+            128,
+            http_client.clone(),
+        ));
+        let cover_cache = std::sync::Arc::new(zibra_reader::CoverImageCache::new_with_client(
+            &temp_dir,
+            http_client.clone(),
+        ));
+
+        let state = AppState {
+            app_dir: temp_dir.clone(),
+            settings_store: settings_store.clone(),
+            library,
+            registry,
+            downloader,
+            reader_pipeline,
+            cover_cache,
+            http_client,
+            cookie_jar: cookie_jar.clone(),
+            active_cf_target: std::sync::Arc::new(parking_lot::RwLock::new(None)),
+        };
+
+        // Take a stale snapshot before Cloudflare was solved
+        let mut stale_settings = state.settings_store.load();
+        assert!(stale_settings.custom_source_cookies.is_empty());
+
+        // Solve Cloudflare on backend
+        save_source_user_agent(&state, "TEAMX", "CustomSolverUA/1.0", Some("https://olympustaff.com"));
+        save_source_cookies_inner(
+            &state,
+            "TEAMX",
+            "cf_clearance=fresh_token_xyz",
+            Some("https://olympustaff.com"),
+        )
+        .unwrap();
+
+        // Frontend changes reader_mode using its stale copy
+        stale_settings.reader_mode = zibra_core::ReaderModePreference::Single;
+        let saved = save_settings_inner(&state, stale_settings).unwrap();
+
+        assert_eq!(saved.reader_mode, zibra_core::ReaderModePreference::Single);
+        assert_eq!(
+            saved.custom_source_cookies.get("TEAMX").map(String::as_str),
+            Some("cf_clearance=fresh_token_xyz")
+        );
+        assert_eq!(
+            saved.custom_source_user_agents.get("TEAMX").map(String::as_str),
+            Some("CustomSolverUA/1.0")
+        );
+
+        let reloaded = state.settings_store.load();
+        assert_eq!(reloaded.reader_mode, zibra_core::ReaderModePreference::Single);
+        assert_eq!(
+            reloaded.custom_source_cookies.get("TEAMX").map(String::as_str),
+            Some("cf_clearance=fresh_token_xyz")
+        );
+        assert_eq!(
+            reloaded.custom_source_user_agents.get("TEAMX").map(String::as_str),
+            Some("CustomSolverUA/1.0")
+        );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

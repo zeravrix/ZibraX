@@ -358,3 +358,189 @@ fn test_progress_summary_updates_when_new_chapters_arrive() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_old_settings_missing_field_preserves_values() {
+    let dir = std::env::temp_dir().join(format!(
+        "zibra_core_old_settings_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Simulate an older zibra_settings.json missing newer/optional fields.
+    std::fs::write(
+        dir.join("zibra_settings.json"),
+        r#"{
+            "theme": "Light",
+            "color_theme": "Miku",
+            "language": "Arabic",
+            "nsfw_enabled": true,
+            "ram_cache_budget_mb": 512
+        }"#,
+    )
+    .unwrap();
+
+    let loaded = AppSettingsStore::new(&dir).load();
+    assert_eq!(loaded.language, zibra_core::AppLanguage::Arabic);
+    assert!(loaded.nsfw_enabled);
+    assert_eq!(loaded.ram_cache_budget_mb, 512);
+    assert_eq!(loaded.theme, zibra_core::AppTheme::Light);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_backup_wal_favorite_roundtrip() {
+    let base = std::env::temp_dir().join(format!(
+        "zibra_core_backup_wal_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let src_dir = base.join("src");
+    let dst_dir = base.join("dst");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::create_dir_all(&dst_dir).unwrap();
+
+    let src_store = LibraryStore::new(&src_dir).unwrap();
+    let manga = Manga::new("m-wal-1", "WAL Favorite Test", "MANGADEX");
+    src_store.save_favorite(&manga).unwrap();
+    assert_eq!(src_store.list_favorites().len(), 1);
+
+    let zip_path = base.join("backup.zip");
+    zibra_core::BackupManager::new(&src_dir)
+        .export_backup(&src_store, &zip_path)
+        .unwrap();
+
+    // Open dst_store first (live DB handle), then restore backup into it
+    let dst_store = LibraryStore::new(&dst_dir).unwrap();
+    zibra_core::BackupManager::new(&dst_dir)
+        .import_backup(&dst_store, &zip_path)
+        .unwrap();
+
+    // Re-query dst_store (or a fresh handle on dst_dir) -> favorite must exist
+    assert_eq!(dst_store.list_favorites().len(), 1);
+    assert_eq!(dst_store.list_favorites()[0].id, "m-wal-1");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn test_downloader_chapter_id_uniqueness_dot_rejection_and_legacy_open() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let base = std::env::temp_dir().join(format!(
+        "zibra_core_dl_part1_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let dl = DesktopDownloader::new(&base, 2);
+
+    // 1. Reject '.' and '..' traversal in manga/chapter titles
+    let dot_manga = Manga::new("m-dot", "..", "MANGADEX");
+    let dot_ch = Chapter::new("c-dot", "m-dot", "..", Some(1.0), "MANGADEX");
+    let (manga_dir, temp_dir, target_cbz) = dl.resolve_chapter_paths(&dot_manga, &dot_ch).unwrap();
+    assert!(manga_dir.starts_with(dl.downloads_dir()));
+    assert_eq!(manga_dir.parent(), Some(dl.downloads_dir()));
+    assert_eq!(temp_dir.parent(), Some(manga_dir.as_path()));
+    assert_eq!(target_cbz.parent(), Some(manga_dir.as_path()));
+    assert!(
+        !manga_dir
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir))
+    );
+
+    let single_dot_manga = Manga::new("m-sdot", ".", "MANGADEX");
+    let single_dot_ch = Chapter::new("c-sdot", "m-sdot", ".", Some(1.0), "MANGADEX");
+    let (s_dir, _, s_cbz) = dl
+        .resolve_chapter_paths(&single_dot_manga, &single_dot_ch)
+        .unwrap();
+    assert_eq!(s_dir.parent(), Some(dl.downloads_dir()));
+    assert_ne!(s_dir.file_name().and_then(|s| s.to_str()), Some("."));
+    assert_ne!(s_cbz.file_name().and_then(|s| s.to_str()), Some("..cbz"));
+
+    // 2. Local tiny HTTP server serving a valid PNG (68 bytes, > min_bytes=64)
+    let mut png = Vec::from(&b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"[..]);
+    png.resize(80, 0x42);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        for _ in 0..4 {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let png_clone = png.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        png_clone.len()
+                    );
+                    let _ = sock.write_all(header.as_bytes()).await;
+                    let _ = sock.write_all(&png_clone).await;
+                });
+            }
+        }
+    });
+
+    // Same title "Special", distinct chapter IDs must not overwrite each other
+    let manga = Manga::new("m-dup", "Same Title Test", "MANGADEX");
+    let ch1 = Chapter::new("ch-id-1", "m-dup", "Special", Some(1.0), "MANGADEX");
+    let ch2 = Chapter::new("ch-id-2", "m-dup", "Special", Some(2.0), "MANGADEX");
+    let page1 = vec![zibra_core::MangaPage::new(
+        0,
+        format!("http://{}/p1.png", addr),
+        None,
+    )];
+    let page2 = vec![zibra_core::MangaPage::new(
+        0,
+        format!("http://{}/p2.png", addr),
+        None,
+    )];
+
+    let p1 = dl.download_chapter(manga.clone(), ch1, page1).await.unwrap();
+    let p2 = dl.download_chapter(manga.clone(), ch2, page2).await.unwrap();
+    assert_ne!(p1, p2);
+    assert!(p1.exists());
+    assert!(p2.exists());
+
+    // 3. Old download without chapter ID suffix still lists and opens
+    let legacy_dir = dl.downloads_dir().join("Same Title Test");
+    let legacy_cbz = legacy_dir.join("Legacy Chapter.cbz");
+    let img_src = base.join("legacy.png");
+    std::fs::write(&img_src, b"\x89PNG\r\n\x1a\nlegacy_page").unwrap();
+    let legacy_manifest = serde_json::json!({
+        "mangaId": "m-dup",
+        "sourceId": "MANGADEX",
+        "mangaTitle": "Same Title Test",
+        "chapterId": "ch-legacy-old",
+        "chapterTitle": "Legacy Chapter",
+        "chapterNumber": 0.5
+    })
+    .to_string();
+    ChapterArchive::write(
+        &legacy_cbz,
+        &[ArchiveImage {
+            entry_name: "0001.png".to_string(),
+            file_path: img_src,
+        }],
+        None,
+        Some(&legacy_manifest),
+    )
+    .unwrap();
+
+    let all_dl = dl.list_downloaded();
+    assert_eq!(all_dl.len(), 3);
+    assert!(dl.find_downloaded_chapter("ch-id-1").is_some());
+    assert!(dl.find_downloaded_chapter("ch-id-2").is_some());
+    let legacy_found = dl.find_downloaded_chapter("ch-legacy-old").unwrap();
+    assert_eq!(dl.local_pages(&legacy_found).len(), 1);
+
+    srv.abort();
+    let _ = std::fs::remove_dir_all(&base);
+}
