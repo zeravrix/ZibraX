@@ -42,6 +42,7 @@
   let sentinelEl;
   let sentinelObserver = null;
   let browseReqToken = 0;
+  let globalSearchReqSeq = 0;
   let lastNsfwSetting = null;
   let catalogDisplayLimit = 32;
   let showSourceMenu = false;
@@ -89,24 +90,31 @@
       clearPinnedSearch();
       return;
     }
+    const seq = ++globalSearchReqSeq;
     isGlobalSearching = true;
     globalSearchDone = true;
     try {
-      globalSearchResults = await invoke('search_global', {
+      const results = await invoke('search_global', {
         query: q,
         pinnedIds: pinnedSourceIds,
         nsfwEnabled: appState.settings?.nsfw_enabled ?? false,
       });
+      if (seq !== globalSearchReqSeq) return;
+      globalSearchResults = results;
     } catch (e) {
+      if (seq !== globalSearchReqSeq) return;
       console.error('Global search error:', e);
       notify('Search error: ' + e);
       globalSearchResults = [];
     } finally {
-      isGlobalSearching = false;
+      if (seq === globalSearchReqSeq) {
+        isGlobalSearching = false;
+      }
     }
   }
 
   function clearPinnedSearch() {
+    globalSearchReqSeq += 1;
     pinnedManhwaQuery = '';
     globalSearchResults = [];
     isGlobalSearching = false;

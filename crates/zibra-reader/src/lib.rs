@@ -49,13 +49,15 @@ fn resolve_level_and_budget(
     (level, max_bytes)
 }
 
+type InFlightMap = Arc<Mutex<HashMap<String, Vec<tokio::sync::oneshot::Sender<()>>>>>;
+
 #[derive(Clone)]
 pub struct ReaderPagePipeline {
     client: reqwest::Client,
     ram_cache: Cache<String, Arc<Vec<u8>>>,
     disk_cache_dir: PathBuf,
     allowed_local_roots: Vec<PathBuf>,
-    in_flight: Arc<Mutex<HashMap<String, Vec<tokio::sync::oneshot::Sender<()>>>>>,
+    in_flight: InFlightMap,
     library: Option<Arc<LibraryStore>>,
     settings: Option<Arc<AppSettingsStore>>,
 }
@@ -322,6 +324,7 @@ impl CoverImageCache {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn persist_cover_or_icon(
         &self,
         kind: CacheKind,
@@ -744,7 +747,7 @@ fn extract_html_attr<'a>(tag: &'a str, tag_lower: &str, attr: &str) -> Option<&'
 
 struct FlightNotify {
     key: String,
-    map: Arc<Mutex<HashMap<String, Vec<tokio::sync::oneshot::Sender<()>>>>>,
+    map: InFlightMap,
 }
 
 impl Drop for FlightNotify {
@@ -757,10 +760,7 @@ impl Drop for FlightNotify {
     }
 }
 
-async fn acquire_single_flight(
-    map: &Arc<Mutex<HashMap<String, Vec<tokio::sync::oneshot::Sender<()>>>>>,
-    key: &str,
-) -> FlightNotify {
+async fn acquire_single_flight(map: &InFlightMap, key: &str) -> FlightNotify {
     loop {
         let rx_opt = {
             let mut lock = map.lock();

@@ -1,4 +1,3 @@
-use crate::models::CatalogSortMode;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -119,10 +118,6 @@ pub fn default_pinned_source_ids() -> HashSet<String> {
     .collect()
 }
 
-fn default_auto_bg() -> bool {
-    true
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -133,24 +128,16 @@ pub struct AppSettings {
     pub reading_direction: String,
     pub fit_to_width: bool,
     pub seam_trim_px: u32,
-    pub auto_crop_margins: bool,
     pub preferred_source_language: String,
-    pub custom_icon_path: Option<String>,
     pub infinite_chapter_scroll: bool,
     pub preload_pages_ahead: usize,
-    pub preload_pages_behind: usize,
     pub ram_cache_budget_mb: usize,
     #[serde(alias = "disk_cache_budget_mb")]
     pub max_cache_size_mb: usize,
     pub max_concurrent_downloads: usize,
-    pub dns_over_https: bool,
     pub custom_user_agent: String,
     pub nsfw_enabled: bool,
-    pub minimize_to_tray: bool,
-    pub refresh_on_open: bool,
-    pub refresh_interval_hours: u32,
     pub animation_level: AnimationLevel,
-    pub catalog_sort_mode: CatalogSortMode,
     #[serde(default = "default_pinned_source_ids")]
     pub pinned_source_ids: HashSet<String>,
     pub custom_source_domains: HashMap<String, String>,
@@ -161,10 +148,6 @@ pub struct AppSettings {
     pub komga_api_key: String,
     pub kavita_server_url: String,
     pub kavita_api_key: String,
-    #[serde(default)]
-    pub custom_background_path: Option<String>,
-    #[serde(default = "default_auto_bg")]
-    pub auto_optimize_bg: bool,
 }
 
 impl Default for AppSettings {
@@ -177,25 +160,15 @@ impl Default for AppSettings {
             reading_direction: "LTR".to_string(),
             fit_to_width: true,
             seam_trim_px: 0,
-            auto_crop_margins: false,
             preferred_source_language: "ALL".to_string(),
-            custom_icon_path: None,
-            custom_background_path: None,
-            auto_optimize_bg: true,
             infinite_chapter_scroll: true,
             preload_pages_ahead: 5,
-            preload_pages_behind: 3,
             ram_cache_budget_mb: 192,
             max_cache_size_mb: 1024,
             max_concurrent_downloads: 4,
-            dns_over_https: true,
             custom_user_agent: DEFAULT_USER_AGENT.to_string(),
             nsfw_enabled: false,
-            minimize_to_tray: false,
-            refresh_on_open: false,
-            refresh_interval_hours: 12,
             animation_level: AnimationLevel::Smooth,
-            catalog_sort_mode: CatalogSortMode::RecommendedOrder,
             pinned_source_ids: default_pinned_source_ids(),
             custom_source_domains: HashMap::new(),
             custom_source_cookies: HashMap::new(),

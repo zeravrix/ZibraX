@@ -523,6 +523,7 @@ impl LibraryStore {
 
     /// Evicts items only while total cache size exceeds `max_bytes`:
     /// 1) Session items, 2) oldest 72h items, 3) page images of least recently read favourites.
+    ///
     /// Permanent covers, details, and chapter lists are never evicted; downloads are never touched.
     pub fn enforce_cache_budget(&self, max_bytes: u64) -> u64 {
         let conn = self.conn.lock();
@@ -551,7 +552,8 @@ impl LibraryStore {
             if total <= max_bytes {
                 break;
             }
-            let candidates: Vec<(String, String, Option<String>, Option<String>, u64)> = conn
+            type EvictRow = (String, String, Option<String>, Option<String>, u64);
+            let candidates: Vec<EvictRow> = conn
                 .prepare(sql)
                 .and_then(|mut s| {
                     s.query_map([], |r| {

@@ -286,15 +286,6 @@ impl SourceTag {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CatalogSortMode {
-    RecommendedOrder,
-    PinnedFirst,
-    FastestLatency,
-    Alphabetical,
-    LanguageGroup,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadedChapter {
     pub manga_id: String,

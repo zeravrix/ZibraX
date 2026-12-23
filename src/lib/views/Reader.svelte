@@ -455,13 +455,6 @@
   }
 
   function handleKeydown(e) {
-    if (e.key === 'Tab') {
-      e.preventDefault();
-      showSettings = !showSettings;
-      if (showSettings) showHud = true;
-      return;
-    }
-
     if (e.key === 'Escape') {
       if (showCfModal) {
         showCfModal = false;

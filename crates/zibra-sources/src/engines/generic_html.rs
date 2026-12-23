@@ -395,19 +395,19 @@ impl Source for GenericHtmlEngine {
         let genre_sel = &*DETAIL_GENRE_SEL;
 
         let mut updated = manga.clone();
-        if let Some(t) = doc.select(&title_sel).next() {
+        if let Some(t) = doc.select(title_sel).next() {
             let txt = t.text().collect::<String>().trim().to_string();
             if !txt.is_empty() {
                 updated.title = txt;
             }
         }
-        if let Some(d) = doc.select(&desc_sel).next() {
+        if let Some(d) = doc.select(desc_sel).next() {
             let txt = d.text().collect::<String>().trim().to_string();
             if !txt.is_empty() {
                 updated.description = txt;
             }
         }
-        if let Some(img) = doc.select(&img_sel).next() {
+        if let Some(img) = doc.select(img_sel).next() {
             if let Some(cov) = extract_best_image_url(img, &manga.id) {
                 if !cov.is_empty() && !cov.to_lowercase().contains("logo") && !cov.to_lowercase().contains("favicon") {
                     updated.cover_url = Some(cov);
@@ -415,7 +415,7 @@ impl Source for GenericHtmlEngine {
             }
         }
         let genres: Vec<String> = doc
-            .select(&genre_sel)
+            .select(genre_sel)
             .map(|e| e.text().collect::<String>().trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();

@@ -176,7 +176,7 @@ impl DesktopDownloader {
                 }
             }
         }
-        results.sort_by(|a, b| b.downloaded_at.cmp(&a.downloaded_at));
+        results.sort_by_key(|a| std::cmp::Reverse(a.downloaded_at));
         results
     }
 

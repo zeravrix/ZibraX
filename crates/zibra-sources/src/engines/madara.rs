@@ -137,13 +137,13 @@ impl MadaraEngine {
         let doc = Html::parse_document(html);
         let mut seen = HashSet::new();
         let mut found: Vec<Manga> = doc
-            .select(&card_sel)
+            .select(card_sel)
             .filter_map(|c| self.parse_card(c, page_url))
             .filter(|m| seen.insert(m.id.clone()))
             .collect();
         if found.is_empty() {
             found = doc
-                .select(&direct_sel)
+                .select(direct_sel)
                 .filter_map(|a| self.parse_card(a, page_url))
                 .filter(|m| seen.insert(m.id.clone()))
                 .collect();
@@ -365,7 +365,7 @@ impl MadaraEngine {
         let mut list = Vec::new();
         let mut seen = HashSet::new();
 
-        for link in doc.select(&ch_sel) {
+        for link in doc.select(ch_sel) {
             if let Some(href) = link.value().attr("href") {
                 let h_trim = href.trim();
                 if h_trim.is_empty() || h_trim.starts_with('#') || h_trim.to_ascii_lowercase().starts_with("javascript:") {
@@ -391,7 +391,7 @@ impl MadaraEngine {
     fn merge_chapters_unique(primary: Vec<Chapter>, secondary: Vec<Chapter>) -> Vec<Chapter> {
         let mut out = Vec::with_capacity(primary.len() + secondary.len());
         let mut seen = HashSet::new();
-        for ch in primary.into_iter().chain(secondary.into_iter()) {
+        for ch in primary.into_iter().chain(secondary) {
             if seen.insert(ch.id.clone()) {
                 out.push(ch);
             }
@@ -517,27 +517,27 @@ impl Source for MadaraEngine {
         let genre_sel = &*DETAIL_GENRE_SEL;
 
         let title = doc
-            .select(&title_sel)
+            .select(title_sel)
             .next()
             .map(|e| e.text().collect::<String>().trim().to_string())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| manga.title.clone());
 
         let cover = doc
-            .select(&img_sel)
+            .select(img_sel)
             .next()
             .and_then(|img| extract_best_image_url(img, &manga.id))
             .filter(|c| !c.is_empty() && !c.to_lowercase().contains("logo") && !c.to_lowercase().contains("favicon"))
             .or_else(|| manga.cover_url.clone());
 
         let description = doc
-            .select(&desc_sel)
+            .select(desc_sel)
             .next()
             .map(|e| e.text().collect::<String>().trim().to_string())
             .unwrap_or_else(|| manga.description.clone());
 
         let genres: Vec<String> = doc
-            .select(&genre_sel)
+            .select(genre_sel)
             .map(|e| e.text().collect::<String>().trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();

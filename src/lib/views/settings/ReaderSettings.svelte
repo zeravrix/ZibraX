@@ -102,20 +102,4 @@
       <div class="switch-dot"></div>
     </button>
   </div>
-
-  <div class="setting-toggle-row">
-    <div>
-      <span class="toggle-title">Auto-Crop Scan Margins</span>
-      <span class="toggle-desc">Trim excessive whitespace around scanned manga pages</span>
-    </div>
-    <button
-      type="button"
-      class="switch-control"
-      class:checked={currentSettings.auto_crop_margins}
-      aria-label="Auto-Crop Scan Margins"
-      onclick={() => onToggle('auto_crop_margins')}
-    >
-      <div class="switch-dot"></div>
-    </button>
-  </div>
 </section>

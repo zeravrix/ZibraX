@@ -5,9 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use tauri::State;
 use zibra_core::{
-    detect_image_ext, AppSettings, BackupManager, CacheLevel, CacheStats, CatalogSortMode,
-    Chapter, DownloadStatus, DownloadedChapter, HistoryEntry, Manga, MangaPage, ReadingProgress,
-    SourceTag, CACHE_REVALIDATE_AFTER_MS,
+    detect_image_ext, AppSettings, BackupManager, CacheLevel, CacheStats, Chapter, DownloadStatus,
+    DownloadedChapter, HistoryEntry, Manga, MangaPage, ReadingProgress, CACHE_REVALIDATE_AFTER_MS,
 };
 
 fn now_ms() -> i64 {
@@ -27,7 +26,6 @@ pub struct SourceInfo {
     pub priority_rank: u32,
     pub tags: Vec<String>,
     pub is_nsfw: bool,
-    pub latency_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -203,18 +201,8 @@ pub async fn get_sources(
     let lang = lang_filter.unwrap_or_else(|| "ALL".to_string());
     let q = query.unwrap_or_default();
 
-    let pinned: HashSet<String> = settings.pinned_source_ids.into_iter().collect();
-    let tags: HashSet<SourceTag> = HashSet::new();
     let registry = state.registry();
-
-    let sources = registry.ordered_catalog(
-        CatalogSortMode::RecommendedOrder,
-        &pinned,
-        &tags,
-        &lang,
-        &q,
-        nsfw,
-    );
+    let sources = registry.ordered_catalog(&lang, &q, nsfw);
 
     let list = sources
         .into_iter()
@@ -227,7 +215,6 @@ pub async fn get_sources(
             priority_rank: s.priority_rank(),
             tags: s.tags().iter().map(|t| t.label().to_string()).collect(),
             is_nsfw: s.is_nsfw(),
-            latency_ms: registry.latency_for(s.id()),
         })
         .collect();
 
@@ -609,10 +596,12 @@ pub async fn get_downloads(state: State<'_, AppState>) -> Result<Vec<DownloadIte
 
 #[tauri::command]
 pub async fn queue_download(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     manga: Manga,
     chapter: Chapter,
 ) -> Result<(), String> {
+    use tauri::Emitter;
     let src = state
         .registry()
         .get(&chapter.source_id)
@@ -620,15 +609,24 @@ pub async fn queue_download(
 
     let pages = src.pages(&chapter).await.map_err(|e| e.to_string())?;
     let dl = state.downloader.clone();
+    let _ = app.emit("downloads-updated", ());
     tokio::spawn(async move {
         let _ = dl.download_chapter(manga, chapter, pages).await;
+        let _ = app.emit("downloads-updated", ());
     });
     Ok(())
 }
 
 #[tauri::command]
-pub async fn cancel_download(state: State<'_, AppState>, chapter_id: String) -> Result<bool, String> {
-    Ok(state.downloader.cancel_download(&chapter_id))
+pub async fn cancel_download(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    chapter_id: String,
+) -> Result<bool, String> {
+    use tauri::Emitter;
+    let cancelled = state.downloader.cancel_download(&chapter_id);
+    let _ = app.emit("downloads-updated", ());
+    Ok(cancelled)
 }
 
 #[tauri::command]
@@ -638,13 +636,17 @@ pub async fn get_downloaded_chapters(state: State<'_, AppState>) -> Result<Vec<D
 
 #[tauri::command]
 pub async fn delete_downloaded_chapter(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     archive_path: String,
 ) -> Result<(), String> {
+    use tauri::Emitter;
     state
         .downloader
         .delete_downloaded(Path::new(&archive_path))
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit("downloads-updated", ());
+    Ok(())
 }
 
 #[tauri::command]

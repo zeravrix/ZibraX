@@ -62,6 +62,12 @@ pub struct AppState {
     pub solver_generation: Arc<AtomicU64>,
 }
 
+impl Default for AppState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl AppState {
     pub fn new() -> Self {
         let app_dir = dirs::home_dir()

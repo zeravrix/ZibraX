@@ -48,14 +48,14 @@ impl TeamXSource {
         let mut seen = HashSet::new();
 
         for card in doc.select(&sel) {
-            let a = card.select(&a_sel).next().unwrap_or(card);
+            let a = card.select(a_sel).next().unwrap_or(card);
             let Some(href) = a.value().attr("href") else { continue };
             let Some(full_url) = resolve_url(page_url, href) else { continue };
             if !seen.insert(full_url.clone()) {
                 continue;
             }
             let title = card
-                .select(&title_sel)
+                .select(title_sel)
                 .next()
                 .map(|e| e.text().collect::<String>().trim().to_string())
                 .filter(|s| !s.is_empty())
@@ -64,7 +64,7 @@ impl TeamXSource {
             if title.is_empty() {
                 continue;
             }
-            let cover = card.select(&img_sel).next().and_then(|i| extract_best_image_url(i, page_url));
+            let cover = card.select(img_sel).next().and_then(|i| extract_best_image_url(i, page_url));
             let mut m = Manga::new(full_url, title, "TEAMX");
             m.cover_url = cover;
             m.is_manhwa = true;
@@ -183,16 +183,16 @@ impl Source for TeamXSource {
         let img_sel = &*DETAIL_IMG_SEL;
 
         let mut updated = manga.clone();
-        if let Some(t) = doc.select(&title_sel).next() {
+        if let Some(t) = doc.select(title_sel).next() {
             let txt = t.text().collect::<String>().trim().to_string();
             if !txt.is_empty() {
                 updated.title = txt;
             }
         }
-        if let Some(d) = doc.select(&desc_sel).next() {
+        if let Some(d) = doc.select(desc_sel).next() {
             updated.description = d.text().collect::<String>().trim().to_string();
         }
-        if let Some(i) = doc.select(&img_sel).next() {
+        if let Some(i) = doc.select(img_sel).next() {
             if let Some(c) = extract_best_image_url(i, &manga.id) {
                 if !c.is_empty() && !c.to_lowercase().contains("logo") && !c.to_lowercase().contains("favicon") {
                     updated.cover_url = Some(c);

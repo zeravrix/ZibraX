@@ -3,7 +3,6 @@ pub mod azora;
 pub mod dilar;
 pub mod flame;
 pub mod generic_html;
-pub mod hijala;
 pub mod local;
 pub mod madara;
 pub mod mangadex;

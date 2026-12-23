@@ -34,22 +34,6 @@
       <div class="switch-dot"></div>
     </button>
   </div>
-
-  <div class="setting-toggle-row">
-    <div>
-      <span class="toggle-title">DNS-over-HTTPS (DoH)</span>
-      <span class="toggle-desc">Bypass local DNS blocking and protect scraping requests</span>
-    </div>
-    <button
-      type="button"
-      class="switch-control"
-      class:checked={currentSettings.dns_over_https}
-      aria-label="DNS-over-HTTPS"
-      onclick={() => onToggle('dns_over_https')}
-    >
-      <div class="switch-dot"></div>
-    </button>
-  </div>
 </section>
 
 <section class="settings-card">

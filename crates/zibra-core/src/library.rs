@@ -235,7 +235,7 @@ impl LibraryStore {
 
         let mut dst_conn = self.conn.lock();
         {
-            let backup = rusqlite::backup::Backup::new(&src_conn, &mut *dst_conn)?;
+            let backup = rusqlite::backup::Backup::new(&src_conn, &mut dst_conn)?;
             backup.run_to_completion(100, std::time::Duration::from_millis(5), None)?;
         }
         Self::ensure_schema_migrations(&dst_conn);

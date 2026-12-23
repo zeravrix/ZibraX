@@ -200,7 +200,7 @@ pub fn extract_best_image_url(el: ElementRef<'_>, base_url: &str) -> Option<Stri
         let best = srcset
             .split(',')
             .filter_map(|token| {
-                let mut parts = token.trim().split_whitespace();
+                let mut parts = token.split_whitespace();
                 let raw_url = parts.next()?;
                 let score = parts
                     .next()

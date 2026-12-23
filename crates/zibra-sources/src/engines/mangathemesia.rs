@@ -104,12 +104,12 @@ impl MangaThemesiaEngine {
                     let doc = Html::parse_document(&html);
                     let mut found = Vec::new();
 
-                    for card in doc.select(&card_sel) {
+                    for card in doc.select(card_sel) {
                         let is_anchor = card.value().name() == "a";
                         let anchor_opt = if is_anchor && card.value().attr("href").is_some() {
                             Some(card)
                         } else {
-                            card.select(&link_sel).next()
+                            card.select(link_sel).next()
                         };
                         let Some(a) = anchor_opt else { continue };
                         let Some(href) = a.value().attr("href") else { continue };
@@ -118,7 +118,7 @@ impl MangaThemesiaEngine {
                             continue;
                         }
                         let title = card
-                            .select(&title_sel)
+                            .select(title_sel)
                             .next()
                             .map(|e| e.text().collect::<String>().trim().to_string())
                             .filter(|s| !s.is_empty())
@@ -130,7 +130,7 @@ impl MangaThemesiaEngine {
                         } else {
                             title
                         };
-                        let cover = card.select(&img_sel).next().and_then(|i| extract_best_image_url(i, u));
+                        let cover = card.select(img_sel).next().and_then(|i| extract_best_image_url(i, u));
                         let mut m = Manga::new(full_url, clean_title, &self.id);
                         m.cover_url = cover;
                         m.is_manhwa = true;
@@ -139,7 +139,7 @@ impl MangaThemesiaEngine {
                     }
 
                     if found.is_empty() {
-                        for a in doc.select(&direct_sel) {
+                        for a in doc.select(direct_sel) {
                             let Some(href) = a.value().attr("href") else { continue };
                             let Some(full_url) = resolve_url(u, href) else { continue };
                             if is_non_series_url(&self.base_url, &full_url) || !seen.insert(full_url.clone()) {
@@ -159,7 +159,7 @@ impl MangaThemesiaEngine {
                             } else {
                                 title
                             };
-                            let cover = a.select(&img_sel).next().and_then(|i| extract_best_image_url(i, u));
+                            let cover = a.select(img_sel).next().and_then(|i| extract_best_image_url(i, u));
                             let mut m = Manga::new(full_url, clean_title, &self.id);
                             m.cover_url = cover;
                             m.is_manhwa = true;
@@ -293,16 +293,16 @@ impl Source for MangaThemesiaEngine {
         let img_sel = &*DETAIL_IMG_SEL;
 
         let mut updated = manga.clone();
-        if let Some(t) = doc.select(&title_sel).next() {
+        if let Some(t) = doc.select(title_sel).next() {
             let txt = t.text().collect::<String>().trim().to_string();
             if !txt.is_empty() {
                 updated.title = txt;
             }
         }
-        if let Some(d) = doc.select(&desc_sel).next() {
+        if let Some(d) = doc.select(desc_sel).next() {
             updated.description = d.text().collect::<String>().trim().to_string();
         }
-        if let Some(img) = doc.select(&img_sel).next() {
+        if let Some(img) = doc.select(img_sel).next() {
             if let Some(c) = extract_best_image_url(img, &manga.id) {
                 updated.cover_url = Some(c);
             }
@@ -319,14 +319,14 @@ impl Source for MangaThemesiaEngine {
 
         let mut chapters = Vec::new();
         let mut seen = HashSet::new();
-        for a in doc.select(&ch_sel) {
+        for a in doc.select(ch_sel) {
             if let Some(href) = a.value().attr("href") {
                 if let Some(full_url) = resolve_url(&manga.id, href) {
                     if !seen.insert(full_url.clone()) {
                         continue;
                     }
                     let title = a
-                        .select(&num_sel)
+                        .select(num_sel)
                         .next()
                         .map(|e| e.text().collect::<String>().trim().to_string())
                         .filter(|s| !s.is_empty())

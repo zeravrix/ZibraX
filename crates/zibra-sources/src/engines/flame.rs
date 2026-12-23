@@ -135,12 +135,14 @@ fn value_to_manga(item: &Value, base_url: &str, source_id: &str) -> Option<Manga
     Some(m)
 }
 
+type BrowseCache = Arc<RwLock<Option<(i64, Vec<Value>)>>>;
+
 #[derive(Clone)]
 pub struct FlameComicsSource {
     base_url: String,
     client: reqwest::Client,
     tags: Vec<SourceTag>,
-    browse_cache: Arc<RwLock<Option<(i64, Vec<Value>)>>>,
+    browse_cache: BrowseCache,
     browse_fetch_lock: Arc<Mutex<()>>,
     library: Option<Arc<LibraryStore>>,
     is_pinned: bool,

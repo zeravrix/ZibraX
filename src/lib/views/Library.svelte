@@ -1,6 +1,7 @@
 <script>
   import { onDestroy, onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
+  import { listen } from '@tauri-apps/api/event';
   import CoverGrid from '../components/CoverGrid.svelte';
   import SearchBar from '../components/SearchBar.svelte';
   import EmptyState from '../components/EmptyState.svelte';
@@ -20,7 +21,7 @@
   let activeFilter = 'ALL'; // 'ALL' | 'READING' | 'COMPLETED'
   let progressMap = {};
   let favoritesSet = new Set();
-  let dlPollTimer = null;
+  let unlistenDownloads = null;
 
   async function mapConcurrent(items, limit, worker) {
     const out = [];
@@ -378,15 +379,17 @@
     return matchesSearch;
   });
 
-  onMount(() => {
+  onMount(async () => {
     loadLibraryData();
     if (mode === 'downloads') {
-      dlPollTimer = setInterval(refreshDownloadsOnly, 1500);
+      unlistenDownloads = await listen('downloads-updated', () => {
+        refreshDownloadsOnly();
+      });
     }
   });
 
   onDestroy(() => {
-    if (dlPollTimer) clearInterval(dlPollTimer);
+    unlistenDownloads?.();
   });
 
   $: filteredFeedItems = feedItems.filter(item => {
