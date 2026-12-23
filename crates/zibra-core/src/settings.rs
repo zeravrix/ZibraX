@@ -118,6 +118,10 @@ pub fn default_pinned_source_ids() -> HashSet<String> {
     .collect()
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -148,7 +152,7 @@ pub struct AppSettings {
     pub komga_api_key: String,
     pub kavita_server_url: String,
     pub kavita_api_key: String,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub onboarding_completed: bool,
 }
 

@@ -123,7 +123,7 @@
     font-size: var(--z-text-sm);
     font-weight: 500;
     color: var(--z-text);
-    z-index: 200;
+    z-index: 600;
     animation: toast-in 0.25s var(--z-ease-out);
   }
 

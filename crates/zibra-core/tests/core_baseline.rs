@@ -409,6 +409,47 @@ fn test_old_settings_missing_field_preserves_values() {
 }
 
 #[test]
+fn test_onboarding_first_launch_and_upgrade_behavior() {
+    let base = std::env::temp_dir().join(format!(
+        "zibra_core_onboarding_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let fresh_dir = base.join("fresh");
+    let legacy_dir = base.join("legacy");
+    std::fs::create_dir_all(&fresh_dir).unwrap();
+    std::fs::create_dir_all(&legacy_dir).unwrap();
+
+    // 1. True first launch (no settings file) -> false, and stays false until completed.
+    let fresh_store = AppSettingsStore::new(&fresh_dir);
+    let mut first = fresh_store.load();
+    assert!(!first.onboarding_completed);
+    let reloaded_unfinished = fresh_store.load();
+    assert!(!reloaded_unfinished.onboarding_completed);
+
+    // 2. Completing onboarding persists true across reloads.
+    first.onboarding_completed = true;
+    fresh_store.save(&first).unwrap();
+    let raw = std::fs::read_to_string(fresh_dir.join("zibra_settings.json")).unwrap();
+    assert!(raw.contains("\"onboarding_completed\": true"));
+    assert!(fresh_store.load().onboarding_completed);
+
+    // 3. Pre-existing settings file missing onboarding_completed (upgrade / v2.3.1 / backup) -> true.
+    std::fs::write(
+        legacy_dir.join("zibra_settings.json"),
+        r#"{ "theme": "Dark", "disk_cache_budget_mb": 1024 }"#,
+    )
+    .unwrap();
+    let legacy_loaded = AppSettingsStore::new(&legacy_dir).load();
+    assert!(legacy_loaded.onboarding_completed);
+    assert_eq!(legacy_loaded.max_cache_size_mb, 1024);
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
 fn test_backup_wal_favorite_roundtrip() {
     let base = std::env::temp_dir().join(format!(
         "zibra_core_backup_wal_{}",
