@@ -53,7 +53,7 @@
   <button type="button" class="floating-continue-card" on:click={handleContinue}>
     <div class="thumb-wrap">
       {#if recentManga.cover_url}
-        <img src={mediaUrl(recentManga.cover_url, coverReferer, 'cover')} alt={recentManga.title} class="thumb-img" />
+        <img src={mediaUrl(recentManga.cover_url, coverReferer, 'cover', null, recentManga?.id || null, recentManga?.source_id || null)} alt={recentManga.title} class="thumb-img" />
       {:else}
         <div class="thumb-fallback">
           <BookOpen size={16} />

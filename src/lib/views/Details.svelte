@@ -19,6 +19,8 @@
   let chaptersStreaming = false;
   let activeChapterReqId = null;
   let unlistenChunks = null;
+  let unlistenDetails = null;
+  let unlistenChaptersUpdated = null;
   let loading = true;
   let isFavorite = false;
   let progress = null;
@@ -287,6 +289,23 @@
         tick().then(syncVirtualMetrics);
       }
     });
+    unlistenDetails = await listen('manga-details-updated', (event) => {
+      const fresh = event.payload;
+      if (!fresh || !manga || fresh.id !== manga.id) return;
+      manga = fresh;
+      appState.activeManga = fresh;
+    });
+    unlistenChaptersUpdated = await listen('chapters-updated', (event) => {
+      const payload = event.payload || {};
+      if (!manga || payload.manga_id !== manga.id) return;
+      const list = payload.chapters || [];
+      if (list.length > 0) {
+        chapters = list;
+        chaptersIncomplete = Boolean(payload.incomplete);
+        manga = { ...manga, cached_chapter_count: list.length };
+        tick().then(syncVirtualMetrics);
+      }
+    });
     await loadDetails();
     await tick();
     syncVirtualMetrics();
@@ -295,6 +314,8 @@
   onDestroy(() => {
     window.removeEventListener('resize', syncVirtualMetrics);
     unlistenChunks?.();
+    unlistenDetails?.();
+    unlistenChaptersUpdated?.();
     activeChapterReqId = null;
     if (scrollRaf !== null) cancelAnimationFrame(scrollRaf);
     if (highlightTimer) clearTimeout(highlightTimer);
@@ -317,14 +338,14 @@
     <!-- Hero Backdrop Banner -->
     <div class="hero-section">
       {#if manga.cover_url}
-        <div class="backdrop" style:background-image="url('{mediaUrl(manga.cover_url, coverReferer, 'cover')}')"></div>
+        <div class="backdrop" style:background-image="url('{mediaUrl(manga.cover_url, coverReferer, 'cover', null, manga.id, manga.source_id)}')"></div>
       {/if}
       <div class="backdrop-overlay"></div>
 
       <div class="hero-content">
         <div class="cover-card">
           {#if manga.cover_url}
-            <img src={mediaUrl(manga.cover_url, coverReferer, 'cover')} alt={manga.title} />
+            <img src={mediaUrl(manga.cover_url, coverReferer, 'cover', null, manga.id, manga.source_id)} alt={manga.title} />
           {:else}
             <div class="placeholder"><BookOpen size={40} /></div>
           {/if}

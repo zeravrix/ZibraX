@@ -53,6 +53,14 @@ impl LiveSourceRegistry {
         client: reqwest::Client,
         settings: &zibra_core::AppSettings,
     ) -> Self {
+        Self::new_with_client_settings_and_library(client, settings, None)
+    }
+
+    pub fn new_with_client_settings_and_library(
+        client: reqwest::Client,
+        settings: &zibra_core::AppSettings,
+        library: Option<Arc<zibra_core::LibraryStore>>,
+    ) -> Self {
         let domain_or = |id: &str, default_url: &str| -> String {
             settings
                 .custom_source_domains
@@ -97,10 +105,19 @@ impl LiveSourceRegistry {
                 domain_or("ASURASCANS", "https://asurascans.com"),
                 client.clone(),
             )),
-            Arc::new(FlameComicsSource::new(
-                domain_or("FLAMESCANS", "https://flamecomics.xyz"),
-                client.clone(),
-            )),
+            Arc::new({
+                let mut src = FlameComicsSource::new(
+                    domain_or("FLAMESCANS", "https://flamecomics.xyz"),
+                    client.clone(),
+                );
+                if let Some(ref lib) = library {
+                    src = src.with_library(
+                        lib.clone(),
+                        settings.pinned_source_ids.contains("FLAMESCANS"),
+                    );
+                }
+                src
+            }),
             Arc::new(
                 MadaraEngine::new(
                     "TOONILY",

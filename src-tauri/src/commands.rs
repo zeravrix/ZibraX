@@ -5,9 +5,17 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use tauri::State;
 use zibra_core::{
-    detect_image_ext, AppSettings, BackupManager, CatalogSortMode, Chapter, DownloadStatus,
-    DownloadedChapter, Manga, MangaPage, ReadingProgress, SourceTag,
+    detect_image_ext, AppSettings, BackupManager, CacheLevel, CacheStats, CatalogSortMode,
+    Chapter, DownloadStatus, DownloadedChapter, Manga, MangaPage, ReadingProgress, SourceTag,
+    CACHE_REVALIDATE_AFTER_MS,
 };
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SourceInfo {
@@ -153,6 +161,7 @@ pub fn save_settings_inner(state: &AppState, settings: AppSettings) -> Result<Ap
         })
         .map_err(|e| e.to_string())?;
     state.reload_registry(&merged);
+    state.library.enforce_cache_budget(merged.cache_budget_bytes());
     Ok(merged)
 }
 
@@ -176,7 +185,10 @@ pub fn toggle_source_pin_inner(store: &zibra_core::AppSettingsStore, source_id: 
 
 #[tauri::command]
 pub async fn toggle_source_pin(state: State<'_, AppState>, source_id: String) -> Result<Vec<String>, String> {
-    toggle_source_pin_inner(&state.settings_store, &source_id)
+    let ids = toggle_source_pin_inner(&state.settings_store, &source_id)?;
+    let updated = state.settings_store.load();
+    state.reload_registry(&updated);
+    Ok(ids)
 }
 
 #[tauri::command]
@@ -265,13 +277,52 @@ pub async fn search_global(
     Ok(results)
 }
 
+fn finalize_manga_details(
+    library: &zibra_core::LibraryStore,
+    orig: &Manga,
+    mut details: Manga,
+) -> Manga {
+    // Preserve original cover if details returns empty or a generic site logo/icon
+    if let Some(ref orig_cov) = orig.cover_url {
+        if !orig_cov.is_empty() {
+            let is_valid_new_cover = details.cover_url.as_ref().is_some_and(|c| {
+                !c.is_empty()
+                    && !c.to_lowercase().contains("logo")
+                    && !c.to_lowercase().contains("favicon")
+                    && !c.to_lowercase().contains("header")
+            });
+            if !is_valid_new_cover {
+                details.cover_url = Some(orig_cov.clone());
+            }
+        }
+    }
+    details.user_status = library
+        .get_user_status(&details.id)
+        .or(orig.user_status.clone());
+    details.enrich_manhwa_tags();
+    details
+}
+
+fn manga_details_changed(a: &Manga, b: &Manga) -> bool {
+    a.title != b.title
+        || a.description != b.description
+        || a.cover_url != b.cover_url
+        || a.status != b.status
+        || a.genres != b.genres
+        || a.author != b.author
+        || a.artist != b.artist
+}
+
 #[tauri::command]
 pub async fn get_manga_details(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     source_id: String,
     manga: Manga,
 ) -> Result<Manga, String> {
-    let nsfw_enabled = state.settings_store.load().nsfw_enabled;
+    use tauri::Emitter;
+    let settings = state.settings_store.load();
+    let nsfw_enabled = settings.nsfw_enabled;
     let src = state
         .registry()
         .get(&source_id)
@@ -281,29 +332,54 @@ pub async fn get_manga_details(
         return Err("NSFW content is disabled in Settings".to_string());
     }
 
-    let mut details = src.details(&manga).await.map_err(|e| e.to_string())?;
-    if !nsfw_enabled && details.is_nsfw() {
+    let pinned: HashSet<String> = settings.pinned_source_ids.iter().cloned().collect();
+    let budget = settings.cache_budget_bytes();
+    let now = now_ms();
+
+    if let Some((mut cached, fetched_at)) = state.library.get_cached_details(&manga.id, now) {
+        if !nsfw_enabled && cached.is_nsfw() {
+            return Err("NSFW content is disabled in Settings".to_string());
+        }
+        cached.user_status = state
+            .library
+            .get_user_status(&cached.id)
+            .or(manga.user_status.clone());
+
+        if now.saturating_sub(fetched_at) >= CACHE_REVALIDATE_AFTER_MS {
+            let lib = state.library.clone();
+            let orig = manga.clone();
+            let sid = source_id.clone();
+            let cached_cmp = cached.clone();
+            let app_bg = app.clone();
+            tokio::spawn(async move {
+                if let Ok(raw) = src.details(&orig).await {
+                    let fresh = finalize_manga_details(&lib, &orig, raw);
+                    if !nsfw_enabled && fresh.is_nsfw() {
+                        return;
+                    }
+                    let lvl = lib.resolve_manga_cache_level(&fresh.id, &sid, &pinned);
+                    let changed = manga_details_changed(&cached_cmp, &fresh);
+                    lib.put_cached_details(&fresh, lvl, now_ms());
+                    lib.enforce_cache_budget(budget);
+                    if changed {
+                        let _ = app_bg.emit("manga-details-updated", &fresh);
+                    }
+                }
+            });
+        }
+        return Ok(cached);
+    }
+
+    let raw = src.details(&manga).await.map_err(|e| e.to_string())?;
+    if !nsfw_enabled && raw.is_nsfw() {
         return Err("NSFW content is disabled in Settings".to_string());
     }
-    // Preserve original cover if details returns empty or a generic site logo/icon
-    if let Some(ref orig_cov) = manga.cover_url {
-        if !orig_cov.is_empty() {
-            let is_valid_new_cover = details.cover_url.as_ref().map_or(false, |c| {
-                !c.is_empty() 
-                    && !c.to_lowercase().contains("logo") 
-                    && !c.to_lowercase().contains("favicon")
-                    && !c.to_lowercase().contains("header")
-            });
-            if !is_valid_new_cover {
-                details.cover_url = Some(orig_cov.clone());
-            }
-        }
-    }
-    details.user_status = state
+    let details = finalize_manga_details(&state.library, &manga, raw);
+    let lvl = state
         .library
-        .get_user_status(&details.id)
-        .or(manga.user_status);
-    details.enrich_manhwa_tags();
+        .resolve_manga_cache_level(&details.id, &source_id, &pinned);
+    state.library.put_cached_details(&details, lvl, now);
+    state.library.enforce_cache_budget(budget);
     Ok(details)
 }
 
@@ -311,6 +387,13 @@ pub async fn get_manga_details(
 pub struct ChapterListDto {
     pub chapters: Vec<Chapter>,
     pub incomplete: bool,
+}
+
+fn chapter_lists_differ(a: &[Chapter], b: &[Chapter]) -> bool {
+    a.len() != b.len()
+        || a.iter()
+            .zip(b.iter())
+            .any(|(x, y)| x.id != y.id || x.title != y.title || x.number != y.number)
 }
 
 #[tauri::command]
@@ -322,7 +405,8 @@ pub async fn get_chapters(
     request_id: Option<String>,
 ) -> Result<ChapterListDto, String> {
     use tauri::Emitter;
-    let nsfw_enabled = state.settings_store.load().nsfw_enabled;
+    let settings = state.settings_store.load();
+    let nsfw_enabled = settings.nsfw_enabled;
     let src = state
         .registry()
         .get(&source_id)
@@ -330,6 +414,45 @@ pub async fn get_chapters(
 
     if !nsfw_enabled && (src.is_nsfw() || manga.is_nsfw()) {
         return Err("NSFW content is disabled in Settings".to_string());
+    }
+
+    let pinned: HashSet<String> = settings.pinned_source_ids.iter().cloned().collect();
+    let budget = settings.cache_budget_bytes();
+    let now = now_ms();
+
+    if let Some((cached, fetched_at)) = state.library.get_cached_chapters(&manga.id, now) {
+        if now.saturating_sub(fetched_at) >= CACHE_REVALIDATE_AFTER_MS {
+            let lib = state.library.clone();
+            let manga_bg = manga.clone();
+            let sid = source_id.clone();
+            let cached_cmp = cached.clone();
+            let app_bg = app.clone();
+            tokio::spawn(async move {
+                if let Ok(batch) = src.chapters_streamed(&manga_bg, &|_| {}).await {
+                    if !batch.chapters.is_empty() && !batch.incomplete {
+                        let changed = chapter_lists_differ(&cached_cmp, &batch.chapters);
+                        let lvl = lib.resolve_manga_cache_level(&manga_bg.id, &sid, &pinned);
+                        lib.put_cached_chapters(&manga_bg.id, &sid, &batch.chapters, lvl, now_ms());
+                        lib.update_cached_chapter_count(&manga_bg.id, batch.chapters.len() as u32);
+                        lib.enforce_cache_budget(budget);
+                        if changed {
+                            let _ = app_bg.emit(
+                                "chapters-updated",
+                                serde_json::json!({
+                                    "manga_id": manga_bg.id,
+                                    "chapters": batch.chapters,
+                                    "incomplete": batch.incomplete,
+                                }),
+                            );
+                        }
+                    }
+                }
+            });
+        }
+        return Ok(ChapterListDto {
+            chapters: cached,
+            incomplete: false,
+        });
     }
 
     let req_id = request_id.clone();
@@ -355,6 +478,15 @@ pub async fn get_chapters(
         state
             .library
             .update_cached_chapter_count(&manga.id, batch.chapters.len() as u32);
+        if !batch.incomplete {
+            let lvl: CacheLevel = state
+                .library
+                .resolve_manga_cache_level(&manga.id, &source_id, &pinned);
+            state
+                .library
+                .put_cached_chapters(&manga.id, &source_id, &batch.chapters, lvl, now_ms());
+            state.library.enforce_cache_budget(budget);
+        }
     }
     Ok(ChapterListDto {
         chapters: batch.chapters,
@@ -519,7 +651,14 @@ pub async fn delete_downloaded_chapter(
 pub async fn clear_caches(state: State<'_, AppState>) -> Result<(), String> {
     state.reader_pipeline.clear_caches();
     state.cover_cache.clear_caches();
+    state.library.clear_all_cache();
     Ok(())
+}
+
+#[tauri::command]
+pub async fn get_cache_stats(state: State<'_, AppState>) -> Result<CacheStats, String> {
+    let max_bytes = state.settings_store.load().cache_budget_bytes();
+    Ok(state.library.cache_stats(max_bytes))
 }
 
 #[tauri::command]

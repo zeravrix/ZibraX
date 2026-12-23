@@ -539,7 +539,7 @@
             <div class="card-top">
               <div class="source-icon-wrap">
                 {#if source.icon_url && !failedIcons.has(source.id)}
-                  <img src={mediaUrl(source.icon_url, source.base_url, 'icon')} alt="" class="source-favicon" loading="lazy" decoding="async" on:error={() => markIconFailed(source.id)} />
+                  <img src={mediaUrl(source.icon_url, source.base_url, 'icon', null, null, source.id)} alt="" class="source-favicon" loading="lazy" decoding="async" on:error={() => markIconFailed(source.id)} />
                 {:else}
                   <Globe size={24} class="source-fallback-icon" />
                 {/if}
@@ -632,7 +632,7 @@
             <div class="card-top">
               <div class="source-icon-wrap">
                 {#if source.icon_url && !failedIcons.has(source.id)}
-                  <img src={mediaUrl(source.icon_url, source.base_url, 'icon')} alt="" class="source-favicon" loading="lazy" decoding="async" on:error={() => markIconFailed(source.id)} />
+                  <img src={mediaUrl(source.icon_url, source.base_url, 'icon', null, null, source.id)} alt="" class="source-favicon" loading="lazy" decoding="async" on:error={() => markIconFailed(source.id)} />
                 {:else}
                   <Globe size={24} class="source-fallback-icon" />
                 {/if}
@@ -682,7 +682,7 @@
         <div class="source-meta-block">
           <div class="source-icon-mini">
             {#if selectedSource?.icon_url && !failedIcons.has(selectedSource.id)}
-              <img src={mediaUrl(selectedSource.icon_url, selectedSource.base_url, 'icon')} alt="" class="mini-favicon" on:error={() => markIconFailed(selectedSource.id)} />
+              <img src={mediaUrl(selectedSource.icon_url, selectedSource.base_url, 'icon', null, null, selectedSource.id)} alt="" class="mini-favicon" on:error={() => markIconFailed(selectedSource.id)} />
             {:else}
               <Globe size={18} />
             {/if}

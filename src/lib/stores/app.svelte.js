@@ -12,7 +12,7 @@ export function plainSnapshot(obj) {
   }
 }
 
-export function mediaUrl(rawUrl, referer = null, kind = 'page', headers = null) {
+export function mediaUrl(rawUrl, referer = null, kind = 'page', headers = null, mangaId = null, sourceId = null) {
   if (!rawUrl || typeof rawUrl !== 'string') return '';
   const trimmed = rawUrl.trim();
   if (
@@ -28,6 +28,12 @@ export function mediaUrl(rawUrl, referer = null, kind = 'page', headers = null) 
     return trimmed;
   }
   const payloadObj = { u: trimmed, r: referer || null, k: kind };
+  if (mangaId) {
+    payloadObj.m = mangaId;
+  }
+  if (sourceId) {
+    payloadObj.s = sourceId;
+  }
   if (headers && typeof headers === 'object' && Object.keys(headers).length > 0) {
     payloadObj.h = headers;
   }

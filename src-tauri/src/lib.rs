@@ -16,6 +16,10 @@ struct MediaQueryPayload {
     #[serde(default)]
     k: Option<String>,
     #[serde(default)]
+    m: Option<String>,
+    #[serde(default)]
+    s: Option<String>,
+    #[serde(default)]
     h: HashMap<String, String>,
 }
 
@@ -58,11 +62,15 @@ fn decode_media_payload(uri: &tauri::http::Uri) -> Option<MediaQueryPayload> {
         let mut u = String::new();
         let mut r = None;
         let mut k = None;
+        let mut m = None;
+        let mut s = None;
         for (key, val) in parsed {
             match key.as_ref() {
                 "url" | "u" => u = val.into_owned(),
                 "ref" | "r" => r = Some(val.into_owned()),
                 "kind" | "k" => k = Some(val.into_owned()),
+                "m" | "manga_id" => m = Some(val.into_owned()),
+                "s" | "source_id" => s = Some(val.into_owned()),
                 _ => {}
             }
         }
@@ -71,6 +79,8 @@ fn decode_media_payload(uri: &tauri::http::Uri) -> Option<MediaQueryPayload> {
                 u,
                 r,
                 k,
+                m,
+                s,
                 h: HashMap::new(),
             });
         }
@@ -108,15 +118,28 @@ pub fn run() {
                 let self_hosted = state.self_hosted_match(&target_url);
                 let allow_private = self_hosted.is_some();
 
+                let manga_id = payload.m.as_deref();
+                let source_id = payload.s.as_deref();
                 let result = if is_icon {
                     state
                         .cover_cache
-                        .fetch_icon_bytes_with_policy(&target_url, payload.r.as_deref(), allow_private)
+                        .fetch_icon_bytes_with_context(
+                            &target_url,
+                            payload.r.as_deref(),
+                            allow_private,
+                            source_id,
+                        )
                         .await
                 } else if is_cover && self_hosted.is_none() {
                     state
                         .cover_cache
-                        .fetch_cover_bytes_with_policy(&target_url, payload.r.as_deref(), false)
+                        .fetch_cover_bytes_with_context(
+                            &target_url,
+                            payload.r.as_deref(),
+                            false,
+                            manga_id,
+                            source_id,
+                        )
                         .await
                 } else {
                     let mut page = MangaPage::new(0, target_url, payload.r);
@@ -139,7 +162,7 @@ pub fn run() {
                     }
                     state
                         .reader_pipeline
-                        .fetch_raw_bytes_with_policy(&page, allow_private)
+                        .fetch_raw_bytes_with_context(&page, allow_private, manga_id, source_id)
                         .await
                 };
 
@@ -167,6 +190,15 @@ pub fn run() {
                     let _ = window.set_icon(icon.clone());
                 }
             }
+            let st = app.state::<AppState>();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            st.library.purge_session_cache();
+            st.library.prune_expired_72h_at(now);
+            let budget = st.settings_store.load().cache_budget_bytes();
+            st.library.enforce_cache_budget(budget);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -199,6 +231,7 @@ pub fn run() {
             commands::cancel_download,
             commands::delete_downloaded_chapter,
             commands::clear_caches,
+            commands::get_cache_stats,
             commands::export_backup,
             commands::import_backup_bytes,
             commands::open_external_url,
@@ -207,8 +240,16 @@ pub fn run() {
             commands::clear_source_cookies,
             commands::get_source_cookies,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while building tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            if matches!(
+                event,
+                tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }
+            ) {
+                app_handle.state::<AppState>().library.purge_session_cache();
+            }
+        });
 }
 
 #[cfg(test)]

@@ -31,6 +31,8 @@
       item.page.referer || item.chapter?.url || item.chapter?.id || null,
       'page',
       item.page.headers || null,
+      manga?.id || item.chapter?.manga_id || null,
+      manga?.source_id || item.chapter?.source_id || null,
     );
   }
 

@@ -140,7 +140,8 @@ pub struct AppSettings {
     pub preload_pages_ahead: usize,
     pub preload_pages_behind: usize,
     pub ram_cache_budget_mb: usize,
-    pub disk_cache_budget_mb: usize,
+    #[serde(alias = "disk_cache_budget_mb")]
+    pub max_cache_size_mb: usize,
     pub max_concurrent_downloads: usize,
     pub dns_over_https: bool,
     pub custom_user_agent: String,
@@ -186,7 +187,7 @@ impl Default for AppSettings {
             preload_pages_ahead: 5,
             preload_pages_behind: 3,
             ram_cache_budget_mb: 192,
-            disk_cache_budget_mb: 1024,
+            max_cache_size_mb: 1024,
             max_concurrent_downloads: 4,
             dns_over_https: true,
             custom_user_agent: DEFAULT_USER_AGENT.to_string(),
@@ -205,6 +206,12 @@ impl Default for AppSettings {
             kavita_server_url: String::new(),
             kavita_api_key: String::new(),
         }
+    }
+}
+
+impl AppSettings {
+    pub fn cache_budget_bytes(&self) -> u64 {
+        (self.max_cache_size_mb.max(64) as u64) * 1024 * 1024
     }
 }
 

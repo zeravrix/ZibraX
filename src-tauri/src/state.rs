@@ -94,24 +94,28 @@ impl AppState {
             .build()
             .unwrap_or_default();
 
-        let reg = Arc::new(LiveSourceRegistry::new_with_client_and_settings(
+        let reg = Arc::new(LiveSourceRegistry::new_with_client_settings_and_library(
             http_client.clone(),
             &settings,
+            Some(library.clone()),
         ));
         let downloader = Arc::new(DesktopDownloader::new_with_client(
             &app_dir,
             settings.max_concurrent_downloads,
             http_client.clone(),
         ));
-        let reader_pipeline = Arc::new(ReaderPagePipeline::new_with_client(
-            &app_dir,
-            settings.ram_cache_budget_mb,
-            http_client.clone(),
-        ));
-        let cover_cache = Arc::new(CoverImageCache::new_with_client(
-            &app_dir,
-            http_client.clone(),
-        ));
+        let reader_pipeline = Arc::new(
+            ReaderPagePipeline::new_with_client(
+                &app_dir,
+                settings.ram_cache_budget_mb,
+                http_client.clone(),
+            )
+            .with_stores(library.clone(), settings_store.clone()),
+        );
+        let cover_cache = Arc::new(
+            CoverImageCache::new_with_client(&app_dir, http_client.clone())
+                .with_stores(library.clone(), settings_store.clone()),
+        );
 
         for (source_id_or_url, cookie_str) in &settings.custom_source_cookies {
             let target_url = source_id_or_url
@@ -185,9 +189,10 @@ impl AppState {
 
     pub fn reload_registry(&self, settings: &AppSettings) {
         set_default_user_agent(&settings.custom_user_agent);
-        let updated = Arc::new(LiveSourceRegistry::new_with_client_and_settings(
+        let updated = Arc::new(LiveSourceRegistry::new_with_client_settings_and_library(
             self.http_client.clone(),
             settings,
+            Some(self.library.clone()),
         ));
         *self.registry.write() = updated;
     }

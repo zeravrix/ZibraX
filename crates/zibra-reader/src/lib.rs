@@ -1,20 +1,53 @@
 use moka::sync::Cache;
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::{IpAddr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Semaphore;
 use zibra_core::{
     apply_host_session_headers, build_image_referers, fetch_image_with_referers,
-    is_html_or_challenge, is_transport_failure, ChapterArchive, MangaPage, DEFAULT_USER_AGENT,
+    is_html_or_challenge, is_transport_failure, AppSettingsStore, CacheKind, CacheLevel,
+    ChapterArchive, LibraryStore, MangaPage, CACHE_REVALIDATE_AFTER_MS, DEFAULT_USER_AGENT,
     MAX_SAFE_IMAGE_BYTES,
 };
 
 pub use zibra_core::MAX_SAFE_IMAGE_BYTES as MAX_MEDIA_BYTES;
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn resolve_level_and_budget(
+    library: Option<&LibraryStore>,
+    settings: Option<&AppSettingsStore>,
+    manga_id: Option<&str>,
+    source_id: Option<&str>,
+) -> (CacheLevel, u64) {
+    let loaded = settings.map(|s| s.load());
+    let pinned: HashSet<String> = loaded
+        .as_ref()
+        .map(|s| s.pinned_source_ids.iter().cloned().collect())
+        .unwrap_or_default();
+    let max_bytes = loaded
+        .as_ref()
+        .map(|s| s.cache_budget_bytes())
+        .unwrap_or(500 * 1024 * 1024);
+
+    let level = match (library, manga_id) {
+        (Some(lib), Some(mid)) if !mid.trim().is_empty() => {
+            lib.resolve_manga_cache_level(mid.trim(), source_id.unwrap_or_default(), &pinned)
+        }
+        _ => LibraryStore::resolve_browse_cache_level(source_id, &pinned),
+    };
+    (level, max_bytes)
+}
 
 #[derive(Clone)]
 pub struct ReaderPagePipeline {
@@ -23,6 +56,8 @@ pub struct ReaderPagePipeline {
     disk_cache_dir: PathBuf,
     allowed_local_roots: Vec<PathBuf>,
     in_flight: Arc<Mutex<HashMap<String, Vec<tokio::sync::oneshot::Sender<()>>>>>,
+    library: Option<Arc<LibraryStore>>,
+    settings: Option<Arc<AppSettingsStore>>,
 }
 
 impl ReaderPagePipeline {
@@ -54,12 +89,26 @@ impl ReaderPagePipeline {
             disk_cache_dir,
             allowed_local_roots: default_allowed_roots(app_dir),
             in_flight: Arc::new(Mutex::new(HashMap::new())),
+            library: None,
+            settings: None,
         }
+    }
+
+    pub fn with_stores(
+        mut self,
+        library: Arc<LibraryStore>,
+        settings: Arc<AppSettingsStore>,
+    ) -> Self {
+        self.library = Some(library);
+        self.settings = Some(settings);
+        self
     }
 
     pub fn clear_caches(&self) {
         self.ram_cache.invalidate_all();
-        if self.disk_cache_dir.is_dir() {
+        if let Some(ref lib) = self.library {
+            lib.clear_all_cache();
+        } else if self.disk_cache_dir.is_dir() {
             let _ = fs::remove_dir_all(&self.disk_cache_dir);
             let _ = fs::create_dir_all(&self.disk_cache_dir);
         }
@@ -74,6 +123,17 @@ impl ReaderPagePipeline {
         page: &MangaPage,
         allow_private: bool,
     ) -> anyhow::Result<Vec<u8>> {
+        self.fetch_raw_bytes_with_context(page, allow_private, None, None)
+            .await
+    }
+
+    pub async fn fetch_raw_bytes_with_context(
+        &self,
+        page: &MangaPage,
+        allow_private: bool,
+        manga_id: Option<&str>,
+        source_id: Option<&str>,
+    ) -> anyhow::Result<Vec<u8>> {
         let url_trimmed = page.image_url.trim();
         if url_trimmed.is_empty() {
             anyhow::bail!("Empty page image URL");
@@ -85,19 +145,33 @@ impl ReaderPagePipeline {
         validate_remote_media_url(url_trimmed, allow_private)?;
 
         if let Some(cached) = self.ram_cache.get(url_trimmed) {
+            if let Some(ref lib) = self.library {
+                lib.touch_cache_entry(CacheKind::Page, url_trimmed, now_ms());
+            }
             return Ok((*cached).clone());
         }
 
         let key_hash = hex::encode(Sha256::digest(url_trimmed.as_bytes()));
         let disk_file = self.disk_cache_dir.join(format!("{}.bin", key_hash));
-        if let Some(bytes) = try_read_disk_cache(&disk_file, 64) {
-            let arc = Arc::new(bytes.clone());
-            self.ram_cache.insert(url_trimmed.to_string(), arc);
-            return Ok(bytes);
+        let disk_path = if let Some(ref lib) = self.library {
+            lib.get_cached_file_entry(CacheKind::Page, url_trimmed, now_ms())
+                .map(|(p, _)| p)
+        } else {
+            Some(disk_file.clone())
+        };
+        if let Some(path) = disk_path {
+            if let Some(bytes) = try_read_disk_cache(&path, 64) {
+                let arc = Arc::new(bytes.clone());
+                self.ram_cache.insert(url_trimmed.to_string(), arc);
+                return Ok(bytes);
+            }
         }
 
         let _wait = acquire_single_flight(&self.in_flight, url_trimmed).await;
         if let Some(cached) = self.ram_cache.get(url_trimmed) {
+            if let Some(ref lib) = self.library {
+                lib.touch_cache_entry(CacheKind::Page, url_trimmed, now_ms());
+            }
             return Ok((*cached).clone());
         }
 
@@ -113,11 +187,34 @@ impl ReaderPagePipeline {
 
         self.ram_cache
             .insert(url_trimmed.to_string(), Arc::new(bytes.clone()));
-        write_cache_atomic(
+        let written = write_cache_file_synced(
             self.disk_cache_dir.join(format!("{}.bin.part", key_hash)),
             disk_file,
             bytes.clone(),
-        );
+        )
+        .await;
+        if written {
+            if let Some(ref lib) = self.library {
+                let (level, max_bytes) = resolve_level_and_budget(
+                    Some(lib),
+                    self.settings.as_deref(),
+                    manga_id,
+                    source_id,
+                );
+                let rel = format!("pages/{}.bin", key_hash);
+                lib.put_cached_file_entry(
+                    CacheKind::Page,
+                    url_trimmed,
+                    &rel,
+                    bytes.len() as u64,
+                    manga_id,
+                    source_id,
+                    level,
+                    now_ms(),
+                );
+                lib.enforce_cache_budget(max_bytes);
+            }
+        }
         Ok(bytes)
     }
 }
@@ -125,7 +222,7 @@ impl ReaderPagePipeline {
 #[derive(Clone)]
 pub struct CoverImageCache {
     client: reqwest::Client,
-    ram_cache: Cache<String, Arc<Vec<u8>>>,
+    ram_cache: Cache<String, (Arc<Vec<u8>>, i64)>,
     disk_cache_dir: PathBuf,
     icon_cache_dir: PathBuf,
     allowed_local_roots: Vec<PathBuf>,
@@ -134,6 +231,9 @@ pub struct CoverImageCache {
     failed_hosts: Arc<Mutex<HashMap<String, Instant>>>,
     fetch_semaphore: Arc<Semaphore>,
     icon_semaphore: Arc<Semaphore>,
+    library: Option<Arc<LibraryStore>>,
+    settings: Option<Arc<AppSettingsStore>>,
+    revalidating: Arc<Mutex<HashSet<String>>>,
 }
 
 impl CoverImageCache {
@@ -156,7 +256,7 @@ impl CoverImageCache {
 
         let ram_cache = Cache::builder()
             .max_capacity(48 * 1024 * 1024)
-            .weigher(|_k: &String, v: &Arc<Vec<u8>>| -> u32 { (v.len() as u32).max(1) })
+            .weigher(|_k: &String, v: &(Arc<Vec<u8>>, i64)| -> u32 { (v.0.len() as u32).max(1) })
             .time_to_idle(Duration::from_secs(1800))
             .build();
 
@@ -171,7 +271,20 @@ impl CoverImageCache {
             failed_hosts: Arc::new(Mutex::new(HashMap::new())),
             fetch_semaphore: Arc::new(Semaphore::new(8)),
             icon_semaphore: Arc::new(Semaphore::new(3)),
+            library: None,
+            settings: None,
+            revalidating: Arc::new(Mutex::new(HashSet::new())),
         }
+    }
+
+    pub fn with_stores(
+        mut self,
+        library: Arc<LibraryStore>,
+        settings: Arc<AppSettingsStore>,
+    ) -> Self {
+        self.library = Some(library);
+        self.settings = Some(settings);
+        self
     }
 
     pub fn clear_caches(&self) {
@@ -179,13 +292,18 @@ impl CoverImageCache {
         self.failed_urls.lock().clear();
         self.failed_icons.lock().clear();
         self.failed_hosts.lock().clear();
-        if self.disk_cache_dir.is_dir() {
-            let _ = fs::remove_dir_all(&self.disk_cache_dir);
-            let _ = fs::create_dir_all(&self.disk_cache_dir);
-        }
-        if self.icon_cache_dir.is_dir() {
-            let _ = fs::remove_dir_all(&self.icon_cache_dir);
-            let _ = fs::create_dir_all(&self.icon_cache_dir);
+        self.revalidating.lock().clear();
+        if let Some(ref lib) = self.library {
+            lib.clear_all_cache();
+        } else {
+            if self.disk_cache_dir.is_dir() {
+                let _ = fs::remove_dir_all(&self.disk_cache_dir);
+                let _ = fs::create_dir_all(&self.disk_cache_dir);
+            }
+            if self.icon_cache_dir.is_dir() {
+                let _ = fs::remove_dir_all(&self.icon_cache_dir);
+                let _ = fs::create_dir_all(&self.icon_cache_dir);
+            }
         }
     }
 
@@ -204,35 +322,109 @@ impl CoverImageCache {
         }
     }
 
-    pub async fn fetch_cover_bytes_with_policy(
+    async fn persist_cover_or_icon(
+        &self,
+        kind: CacheKind,
+        url: &str,
+        ram_key: &str,
+        disk_dir: &Path,
+        ext: &str,
+        bytes: Vec<u8>,
+        manga_id: Option<&str>,
+        source_id: Option<&str>,
+        bytes_changed: bool,
+    ) {
+        let now = now_ms();
+        let size = bytes.len() as u64;
+        self.ram_cache
+            .insert(ram_key.to_string(), (Arc::new(bytes.clone()), now));
+
+        let key_hash = hex::encode(Sha256::digest(url.as_bytes()));
+        let folder = match kind {
+            CacheKind::Icon => "icons",
+            _ => "covers",
+        };
+        let disk_file = disk_dir.join(format!("{}.{}", key_hash, ext));
+        let ok = if !bytes_changed && disk_file.is_file() {
+            true
+        } else {
+            let tmp_file = disk_dir.join(format!("{}.{}.part", key_hash, ext));
+            write_cache_file_synced(tmp_file, disk_file, bytes).await
+        };
+        if ok {
+            if let Some(ref lib) = self.library {
+                let (level, max_bytes) = resolve_level_and_budget(
+                    Some(lib),
+                    self.settings.as_deref(),
+                    manga_id,
+                    source_id,
+                );
+                let rel = format!("{}/{}.{}", folder, key_hash, ext);
+                lib.put_cached_file_entry(
+                    kind,
+                    url,
+                    &rel,
+                    size,
+                    manga_id,
+                    source_id,
+                    level,
+                    now,
+                );
+                lib.enforce_cache_budget(max_bytes);
+            }
+        }
+    }
+
+    fn maybe_revalidate_cover(
         &self,
         url: &str,
         referer: Option<&str>,
-        allow_private: bool,
-    ) -> anyhow::Result<Vec<u8>> {
-        let url = url.trim();
-        if url.is_empty() {
-            anyhow::bail!("Empty cover URL");
+        fetched_at: i64,
+        existing: Arc<Vec<u8>>,
+        manga_id: Option<&str>,
+        source_id: Option<&str>,
+    ) {
+        if self.library.is_none() || now_ms().saturating_sub(fetched_at) < CACHE_REVALIDATE_AFTER_MS {
+            return;
         }
-        if let Some(bytes) = try_read_local_or_cbz(url, &self.allowed_local_roots).await? {
-            return Ok(bytes);
+        let key = format!("cover:{}", url);
+        if !self.revalidating.lock().insert(key.clone()) {
+            return;
         }
+        let this = self.clone();
+        let url_owned = url.to_string();
+        let ref_owned = referer.map(str::to_string);
+        let mid_owned = manga_id.map(str::to_string);
+        let sid_owned = source_id.map(str::to_string);
+        tokio::spawn(async move {
+            if let Ok(new_bytes) = this
+                .fetch_remote_cover(&url_owned, ref_owned.as_deref())
+                .await
+            {
+                let changed = new_bytes.as_slice() != existing.as_slice();
+                let to_save = if changed { new_bytes } else { (*existing).clone() };
+                this.persist_cover_or_icon(
+                    CacheKind::Cover,
+                    &url_owned,
+                    &url_owned,
+                    &this.disk_cache_dir,
+                    "cov",
+                    to_save,
+                    mid_owned.as_deref(),
+                    sid_owned.as_deref(),
+                    changed,
+                )
+                .await;
+            }
+            this.revalidating.lock().remove(&key);
+        });
+    }
 
-        let parsed = validate_remote_media_url(url, allow_private)?;
-        let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
-
-        if let Some(cached) = self.ram_cache.get(url) {
-            return Ok((*cached).clone());
-        }
-
-        let key_hash = hex::encode(Sha256::digest(url.as_bytes()));
-        let disk_file = self.disk_cache_dir.join(format!("{}.cov", key_hash));
-        if let Some(bytes) = try_read_disk_cache(&disk_file, 32) {
-            self.ram_cache
-                .insert(url.to_string(), Arc::new(bytes.clone()));
-            return Ok(bytes);
-        }
-
+    async fn fetch_remote_cover(&self, url: &str, referer: Option<&str>) -> anyhow::Result<Vec<u8>> {
+        let host = reqwest::Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(|s| s.to_ascii_lowercase()))
+            .unwrap_or_default();
         if let Some(ts) = self.failed_urls.lock().get(url) {
             if ts.elapsed() < Duration::from_secs(25) {
                 anyhow::bail!("Recently failed cover image for {}", url);
@@ -249,13 +441,6 @@ impl CoverImageCache {
             Ok(bytes) => {
                 self.failed_urls.lock().remove(url);
                 self.failed_hosts.lock().remove(&host);
-                self.ram_cache
-                    .insert(url.to_string(), Arc::new(bytes.clone()));
-                write_cache_atomic(
-                    self.disk_cache_dir.join(format!("{}.cov.part", key_hash)),
-                    disk_file,
-                    bytes.clone(),
-                );
                 Ok(bytes)
             }
             Err(e) => {
@@ -268,11 +453,98 @@ impl CoverImageCache {
         }
     }
 
+    pub async fn fetch_cover_bytes_with_policy(
+        &self,
+        url: &str,
+        referer: Option<&str>,
+        allow_private: bool,
+    ) -> anyhow::Result<Vec<u8>> {
+        self.fetch_cover_bytes_with_context(url, referer, allow_private, None, None)
+            .await
+    }
+
+    pub async fn fetch_cover_bytes_with_context(
+        &self,
+        url: &str,
+        referer: Option<&str>,
+        allow_private: bool,
+        manga_id: Option<&str>,
+        source_id: Option<&str>,
+    ) -> anyhow::Result<Vec<u8>> {
+        let url = url.trim();
+        if url.is_empty() {
+            anyhow::bail!("Empty cover URL");
+        }
+        if let Some(bytes) = try_read_local_or_cbz(url, &self.allowed_local_roots).await? {
+            return Ok(bytes);
+        }
+
+        validate_remote_media_url(url, allow_private)?;
+        let now = now_ms();
+
+        if let Some((cached, fetched_at)) = self.ram_cache.get(url) {
+            if let Some(ref lib) = self.library {
+                lib.touch_cache_entry(CacheKind::Cover, url, now);
+            }
+            self.maybe_revalidate_cover(
+                url,
+                referer,
+                fetched_at,
+                cached.clone(),
+                manga_id,
+                source_id,
+            );
+            return Ok((*cached).clone());
+        }
+
+        let key_hash = hex::encode(Sha256::digest(url.as_bytes()));
+        let fallback_file = self.disk_cache_dir.join(format!("{}.cov", key_hash));
+        let disk_hit = if let Some(ref lib) = self.library {
+            lib.get_cached_file_entry(CacheKind::Cover, url, now)
+        } else {
+            Some((fallback_file, now))
+        };
+        if let Some((path, fetched_at)) = disk_hit {
+            if let Some(bytes) = try_read_disk_cache(&path, 32) {
+                let arc = Arc::new(bytes.clone());
+                self.ram_cache.insert(url.to_string(), (arc.clone(), fetched_at));
+                self.maybe_revalidate_cover(url, referer, fetched_at, arc, manga_id, source_id);
+                return Ok(bytes);
+            }
+        }
+
+        let bytes = self.fetch_remote_cover(url, referer).await?;
+        self.persist_cover_or_icon(
+            CacheKind::Cover,
+            url,
+            url,
+            &self.disk_cache_dir,
+            "cov",
+            bytes.clone(),
+            manga_id,
+            source_id,
+            true,
+        )
+        .await;
+        Ok(bytes)
+    }
+
     pub async fn fetch_icon_bytes_with_policy(
         &self,
         url: &str,
         site_url: Option<&str>,
         allow_private: bool,
+    ) -> anyhow::Result<Vec<u8>> {
+        self.fetch_icon_bytes_with_context(url, site_url, allow_private, None)
+            .await
+    }
+
+    pub async fn fetch_icon_bytes_with_context(
+        &self,
+        url: &str,
+        site_url: Option<&str>,
+        allow_private: bool,
+        source_id: Option<&str>,
     ) -> anyhow::Result<Vec<u8>> {
         let url = url.trim();
         if url.is_empty() {
@@ -281,16 +553,29 @@ impl CoverImageCache {
         let parsed = validate_remote_media_url(url, allow_private)?;
         let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
         let ram_key = format!("icon:{}", url);
+        let now = now_ms();
 
-        if let Some(cached) = self.ram_cache.get(&ram_key) {
+        if let Some((cached, fetched_at)) = self.ram_cache.get(&ram_key) {
+            if let Some(ref lib) = self.library {
+                lib.touch_cache_entry(CacheKind::Icon, url, now);
+            }
+            let _ = fetched_at;
             return Ok((*cached).clone());
         }
 
         let key_hash = hex::encode(Sha256::digest(url.as_bytes()));
-        let disk_file = self.icon_cache_dir.join(format!("{}.ico", key_hash));
-        if let Some(bytes) = try_read_disk_cache(&disk_file, 16) {
-            self.ram_cache.insert(ram_key, Arc::new(bytes.clone()));
-            return Ok(bytes);
+        let fallback_file = self.icon_cache_dir.join(format!("{}.ico", key_hash));
+        let disk_hit = if let Some(ref lib) = self.library {
+            lib.get_cached_file_entry(CacheKind::Icon, url, now)
+        } else {
+            Some((fallback_file, now))
+        };
+        if let Some((path, fetched_at)) = disk_hit {
+            if let Some(bytes) = try_read_disk_cache(&path, 16) {
+                self.ram_cache
+                    .insert(ram_key, (Arc::new(bytes.clone()), fetched_at));
+                return Ok(bytes);
+            }
         }
 
         if let Some(ts) = self.failed_icons.lock().get(url) {
@@ -347,12 +632,18 @@ impl CoverImageCache {
 
         self.failed_icons.lock().remove(url);
         self.failed_hosts.lock().remove(&host);
-        self.ram_cache.insert(ram_key, Arc::new(bytes.clone()));
-        write_cache_atomic(
-            self.icon_cache_dir.join(format!("{}.ico.part", key_hash)),
-            disk_file,
+        self.persist_cover_or_icon(
+            CacheKind::Icon,
+            url,
+            &ram_key,
+            &self.icon_cache_dir,
+            "ico",
             bytes.clone(),
-        );
+            None,
+            source_id,
+            true,
+        )
+        .await;
         Ok(bytes)
     }
 
@@ -572,12 +863,19 @@ fn read_bounded_local_file(path: &Path) -> anyhow::Result<Vec<u8>> {
     Ok(fs::read(path)?)
 }
 
-fn write_cache_atomic(tmp: PathBuf, dst: PathBuf, bytes: Vec<u8>) {
+async fn write_cache_file_synced(tmp: PathBuf, dst: PathBuf, bytes: Vec<u8>) -> bool {
     tokio::task::spawn_blocking(move || {
-        if fs::write(&tmp, &bytes).is_ok() {
-            let _ = fs::rename(&tmp, &dst);
+        if let Some(parent) = dst.parent() {
+            let _ = fs::create_dir_all(parent);
         }
-    });
+        if fs::write(&tmp, &bytes).is_ok() {
+            fs::rename(&tmp, &dst).is_ok()
+        } else {
+            false
+        }
+    })
+    .await
+    .unwrap_or(false)
 }
 
 fn is_disallowed_ip(ip: IpAddr) -> bool {

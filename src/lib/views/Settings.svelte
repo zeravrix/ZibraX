@@ -9,6 +9,7 @@
   let currentSettings = $state(null);
   let backupInputEl = $state(null);
   let customDomainsText = $state('');
+  let cacheStats = $state(null);
 
   const palettes = [
     { id: 'Totoro', name: 'ZibraX Blue', color: '#4285f4' },
@@ -89,7 +90,22 @@
       syncPaletteIndex();
       syncCustomDomainsText(currentSettings);
     }
+    await refreshCacheStats();
   });
+
+  async function refreshCacheStats() {
+    try {
+      cacheStats = await invoke('get_cache_stats');
+    } catch (_) {}
+  }
+
+  function formatBytes(bytes) {
+    const n = Number(bytes || 0);
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  }
 
   function syncPaletteIndex() {
     if (!currentSettings) return;
@@ -147,11 +163,13 @@
       currentSettings.pinned_source_ids = [...appState.settings.pinned_source_ids];
     }
     await updateSettings(currentSettings);
+    await refreshCacheStats();
   }
 
   async function handleClearCache() {
     try {
       await invoke('clear_caches');
+      await refreshCacheStats();
       notify('Image RAM and disk caches cleared');
     } catch (e) {
       notify('Failed to clear caches: ' + e);
@@ -561,11 +579,47 @@
           </button>
         </div>
 
+        <!-- MAX DISK CACHE SIZE -->
+        <div class="slider-field">
+          <div class="slider-meta">
+            <div>
+              <span class="slider-title">Maximum Cache Size</span>
+              <span class="slider-desc">Unified disk cache budget (favourite metadata/covers kept; pages evicted oldest-first above limit)</span>
+            </div>
+            <span class="num-pill">
+              {(currentSettings.max_cache_size_mb ?? 500) >= 1024
+                ? `${((currentSettings.max_cache_size_mb ?? 500) / 1024).toFixed(1)} GB`
+                : `${currentSettings.max_cache_size_mb ?? 500} MB`}
+            </span>
+          </div>
+          <div
+            id="track-max_cache_size_mb"
+            class="slider-bar"
+            on:click={(e) => handleTrackClick(e, 'max_cache_size_mb', 100, 4096, 100)}
+          >
+            <div
+              class="slider-fill"
+              style="width: {Math.min(100, Math.max(0, (((currentSettings.max_cache_size_mb ?? 500) - 100) / (4096 - 100)) * 100))}%"
+            ></div>
+            <div
+              class="slider-handle"
+              style="left: {Math.min(100, Math.max(0, (((currentSettings.max_cache_size_mb ?? 500) - 100) / (4096 - 100)) * 100))}%"
+              on:mousedown={(e) => startSliderDrag('max_cache_size_mb', 100, 4096, 100, e)}
+            ></div>
+          </div>
+        </div>
+
         <!-- CLEAR CACHE -->
         <div class="setting-action-row">
           <div>
             <span class="toggle-title">Storage & Cache</span>
-            <span class="toggle-desc">Purge cached page buffers and cover thumbnails</span>
+            <span class="toggle-desc">
+              {#if cacheStats}
+                Using {formatBytes(cacheStats.used_bytes)} of {formatBytes(cacheStats.max_bytes)} ({cacheStats.item_count} cached items)
+              {:else}
+                Purge cached page buffers, covers, and metadata
+              {/if}
+            </span>
           </div>
           <button type="button" class="clear-btn" on:click={handleClearCache}>
             <Trash2 size={14} />

@@ -550,7 +550,7 @@
                   >
                     <div class="feed-thumb-wrap">
                       {#if item.manga.cover_url}
-                        <img src={mediaUrl(item.manga.cover_url, coverReferer, 'cover')} alt={item.manga.title} class="feed-thumb" />
+                        <img src={mediaUrl(item.manga.cover_url, coverReferer, 'cover', null, item.manga.id, item.manga.source_id)} alt={item.manga.title} class="feed-thumb" />
                       {:else}
                         <div class="feed-thumb-fallback"><BookOpen size={16} /></div>
                       {/if}
@@ -592,7 +592,7 @@
                 >
                   <div class="dl-manga-cover-wrap">
                     {#if group.cover_url}
-                      <img src={mediaUrl(group.cover_url, null, 'cover')} alt={group.manga_title} class="dl-manga-cover" />
+                      <img src={mediaUrl(group.cover_url, null, 'cover', null, group.manga_id, group.source_id)} alt={group.manga_title} class="dl-manga-cover" />
                     {:else}
                       <div class="dl-cover-fallback"><BookOpen size={20} /></div>
                     {/if}

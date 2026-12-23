@@ -18,7 +18,7 @@
 
   $: rawCover = manga?.cover_url || '';
   $: coverReferer = manga?.url || (typeof manga?.id === 'string' && /^https?:\/\//i.test(manga.id) ? manga.id : null);
-  $: coverUrl = rawCover ? mediaUrl(rawCover, coverReferer, 'cover') : '';
+  $: coverUrl = rawCover ? mediaUrl(rawCover, coverReferer, 'cover', null, manga?.id || null, manga?.source_id || null) : '';
   $: title = manga?.title || 'Untitled';
   $: if (rawCover !== undefined) { loaded = false; error = false; }
 

@@ -805,3 +805,202 @@ async fn test_fetch_image_stops_on_connection_error_and_caps_10s() {
     );
     stall_srv.abort();
 }
+
+#[test]
+fn test_unified_cache_levels_promotion_ttl_and_budget() {
+    use zibra_core::{CacheKind, CacheLevel, Chapter, ReadingProgress, CACHE_TTL_72H_MS};
+
+    let dir = std::env::temp_dir().join(format!(
+        "zibra_core_unified_cache_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let store = LibraryStore::new(&dir).unwrap();
+    let pinned = std::collections::HashSet::new();
+    let now = 1_700_000_000_000i64;
+
+    let mut fav_old = Manga::new("fav-old", "UNPINNED_SRC", "Older Favourite");
+    fav_old.cover_url = Some("https://cdn.test/fav-old.jpg".into());
+    let mut fav_new = Manga::new("fav-new", "UNPINNED_SRC", "Newer Favourite");
+    fav_new.cover_url = Some("https://cdn.test/fav-new.jpg".into());
+    let temp = Manga::new("temp-1", "UNPINNED_SRC", "Browsed Temp");
+
+    // 1. Ephemeral browse resolves to Session
+    assert_eq!(
+        store.resolve_manga_cache_level(&temp.id, &temp.source_id, &pinned),
+        CacheLevel::Session
+    );
+    let sess_file = dir.join("cache").join("pages").join("sess.bin");
+    std::fs::create_dir_all(sess_file.parent().unwrap()).unwrap();
+    std::fs::write(&sess_file, vec![1u8; 400]).unwrap();
+    store.put_cached_file_entry(
+        CacheKind::Page,
+        "https://cdn.test/sess.jpg",
+        "pages/sess.bin",
+        400,
+        Some(&temp.id),
+        Some(&temp.source_id),
+        CacheLevel::Session,
+        now,
+    );
+
+    // Reading progress promotes manga & its existing cache entries to 72h TTL
+    store.put_cached_details(&temp, CacheLevel::Session, now);
+    store.save_progress(&ReadingProgress {
+        manga_id: temp.id.clone(),
+        chapter_id: "ch-1".into(),
+        page_index: 3,
+        total_pages: Some(20),
+        scroll_offset_y: 0.0,
+        chapter_number: Some(1.0),
+        updated_at: now,
+    });
+    assert_eq!(
+        store.resolve_manga_cache_level(&temp.id, &temp.source_id, &pinned),
+        CacheLevel::Ttl72h
+    );
+
+    // 72h TTL pruning deletes only stale level-1 entries > 72h after last access
+    assert_eq!(store.prune_expired_72h_at(now + CACHE_TTL_72H_MS - 1_000), 0);
+    assert!(store.get_cached_details(&temp.id, now + 100).is_some());
+    assert_eq!(
+        store.prune_expired_72h_at(now + 100 + CACHE_TTL_72H_MS + 1_000),
+        2
+    );
+    assert!(!sess_file.exists(), "expired 72h page file must be removed");
+
+    // 2. Favouriting from ANY source makes its cache Permanent without copying
+    store.put_cached_details(&fav_old, CacheLevel::Session, now);
+    store.save_favorite(&fav_old).unwrap();
+    assert_eq!(
+        store.resolve_manga_cache_level(&fav_old.id, &fav_old.source_id, &pinned),
+        CacheLevel::Permanent
+    );
+    store.save_favorite(&fav_new).unwrap();
+    store.save_progress(&ReadingProgress {
+        manga_id: fav_old.id.clone(),
+        chapter_id: "c1".into(),
+        page_index: 1,
+        total_pages: Some(10),
+        scroll_offset_y: 0.0,
+        chapter_number: Some(1.0),
+        updated_at: now - 10_000,
+    });
+    store.save_progress(&ReadingProgress {
+        manga_id: fav_new.id.clone(),
+        chapter_id: "c1".into(),
+        page_index: 1,
+        total_pages: Some(10),
+        scroll_offset_y: 0.0,
+        chapter_number: Some(1.0),
+        updated_at: now,
+    });
+
+    // Unfavouriting demotes back down to Ttl72h (since progress exists) / Session
+    store.remove_favorite(&temp.id).unwrap();
+    assert_eq!(store.purge_session_cache(), 0);
+
+    // 3. Budget eviction order: Session -> oldest 72h -> least-recently-read fav pages
+    //    NEVER deletes permanent cover/details/chapters or downloads!
+    let download_cbz = dir.join("downloads").join("kept.cbz");
+    std::fs::create_dir_all(download_cbz.parent().unwrap()).unwrap();
+    std::fs::write(&download_cbz, b"cbz-data").unwrap();
+
+    let fav_cover = dir.join("cache").join("covers").join("fav_old.cov");
+    let fav_old_page = dir.join("cache").join("pages").join("fav_old_p1.bin");
+    let fav_new_page = dir.join("cache").join("pages").join("fav_new_p1.bin");
+    let ttl_page = dir.join("cache").join("pages").join("ttl_p1.bin");
+    let sess_page2 = dir.join("cache").join("pages").join("sess2.bin");
+    for (p, sz) in [
+        (&fav_cover, 120usize),
+        (&fav_old_page, 500),
+        (&fav_new_page, 500),
+        (&ttl_page, 400),
+        (&sess_page2, 300),
+    ] {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, vec![7u8; sz]).unwrap();
+    }
+
+    store.put_cached_chapters(
+        &fav_old.id,
+        &fav_old.source_id,
+        &[Chapter::new("c1", &fav_old.id, "Ch 1", Some(1.0), &fav_old.source_id)],
+        CacheLevel::Permanent,
+        now,
+    );
+    store.put_cached_file_entry(
+        CacheKind::Cover,
+        "https://cdn.test/fav-old.jpg",
+        "covers/fav_old.cov",
+        120,
+        Some(&fav_old.id),
+        Some(&fav_old.source_id),
+        CacheLevel::Permanent,
+        now,
+    );
+    store.put_cached_file_entry(
+        CacheKind::Page,
+        "https://cdn.test/fav-old/1.jpg",
+        "pages/fav_old_p1.bin",
+        500,
+        Some(&fav_old.id),
+        Some(&fav_old.source_id),
+        CacheLevel::Permanent,
+        now,
+    );
+    store.put_cached_file_entry(
+        CacheKind::Page,
+        "https://cdn.test/fav-new/1.jpg",
+        "pages/fav_new_p1.bin",
+        500,
+        Some(&fav_new.id),
+        Some(&fav_new.source_id),
+        CacheLevel::Permanent,
+        now,
+    );
+    store.put_cached_file_entry(
+        CacheKind::Page,
+        "https://cdn.test/ttl/1.jpg",
+        "pages/ttl_p1.bin",
+        400,
+        None,
+        Some("KOMGA"),
+        CacheLevel::Ttl72h,
+        now,
+    );
+    store.put_cached_file_entry(
+        CacheKind::Page,
+        "https://cdn.test/sess2.jpg",
+        "pages/sess2.bin",
+        300,
+        None,
+        Some("ASURASCANS"),
+        CacheLevel::Session,
+        now,
+    );
+
+    // Budget leaves room only for permanent metadata/cover + newer-read fav page:
+    // must drop sess2 (300), ttl (400), and older fav page fav_old_p1 (500),
+    // while keeping newer fav page + fav metadata/cover intact.
+    let target_budget = store.cache_stats(u64::MAX).used_bytes - (300 + 400 + 500) + 50;
+    let remaining = store.enforce_cache_budget(target_budget);
+    assert!(
+        remaining <= target_budget,
+        "remaining={} exceeded budget {}",
+        remaining,
+        target_budget
+    );
+    assert!(!sess_page2.exists(), "Session page evicted first");
+    assert!(!ttl_page.exists(), "72h page evicted second");
+    assert!(!fav_old_page.exists(), "older-read fav page evicted third");
+    assert!(fav_new_page.exists(), "newer-read fav page kept within budget");
+    assert!(fav_cover.exists(), "Permanent cover must never be evicted");
+    assert!(store.get_cached_details(&fav_old.id, now).is_some(), "Permanent details must never be evicted");
+    assert!(store.get_cached_chapters(&fav_old.id, now).is_some(), "Permanent chapters must never be evicted");
+    assert!(download_cbz.exists(), "Downloads must never be touched by cache eviction");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -4,7 +4,11 @@ use async_trait::async_trait;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::Value;
-use zibra_core::{Chapter, Manga, MangaPage, SourceTag};
+use std::sync::Arc;
+use tokio::sync::{Mutex, RwLock};
+use zibra_core::{
+    CacheLevel, Chapter, LibraryStore, Manga, MangaPage, SourceTag, CACHE_REVALIDATE_AFTER_MS,
+};
 
 const CDN_BASE: &str = "https://cdn.flamecomics.xyz/uploads/images/series";
 const PAGE_SIZE: usize = 24;
@@ -131,10 +135,15 @@ fn value_to_manga(item: &Value, base_url: &str, source_id: &str) -> Option<Manga
     Some(m)
 }
 
+#[derive(Clone)]
 pub struct FlameComicsSource {
     base_url: String,
     client: reqwest::Client,
     tags: Vec<SourceTag>,
+    browse_cache: Arc<RwLock<Option<(i64, Vec<Value>)>>>,
+    browse_fetch_lock: Arc<Mutex<()>>,
+    library: Option<Arc<LibraryStore>>,
+    is_pinned: bool,
 }
 
 impl FlameComicsSource {
@@ -148,10 +157,20 @@ impl FlameComicsSource {
                 SourceTag::Webtoon,
                 SourceTag::VerifiedWorking,
             ],
+            browse_cache: Arc::new(RwLock::new(None)),
+            browse_fetch_lock: Arc::new(Mutex::new(())),
+            library: None,
+            is_pinned: false,
         }
     }
 
-    async fn fetch_browse_series(&self) -> anyhow::Result<Vec<Value>> {
+    pub fn with_library(mut self, library: Arc<LibraryStore>, is_pinned: bool) -> Self {
+        self.library = Some(library);
+        self.is_pinned = is_pinned;
+        self
+    }
+
+    async fn fetch_browse_remote(&self) -> anyhow::Result<Vec<Value>> {
         let url = format!("{}/browse", self.base_url);
         let html = fetch_html_resilient(&self.client, &url, Some(&format!("{}/", self.base_url))).await?;
         let props = extract_next_page_props(&html)?;
@@ -163,6 +182,68 @@ impl FlameComicsSource {
         if arr.is_empty() {
             return Err(anyhow::anyhow!("FlameComics: browse returned 0 series"));
         }
+        Ok(arr)
+    }
+
+    fn persist_browse(&self, items: &[Value], now_ms: i64) {
+        if let Some(ref lib) = self.library {
+            if let Ok(json) = serde_json::to_string(items) {
+                let level = if self.is_pinned {
+                    CacheLevel::Ttl72h
+                } else {
+                    CacheLevel::Session
+                };
+                lib.put_cached_catalog(self.id(), &json, level, now_ms);
+            }
+        }
+    }
+
+    fn maybe_revalidate_browse(&self, fetched_at: i64) {
+        let now = chrono::Utc::now().timestamp_millis();
+        if now.saturating_sub(fetched_at) < CACHE_REVALIDATE_AFTER_MS {
+            return;
+        }
+        let this = self.clone();
+        tokio::spawn(async move {
+            let Ok(_guard) = this.browse_fetch_lock.try_lock() else {
+                return;
+            };
+            if let Ok(fresh) = this.fetch_browse_remote().await {
+                let ts = chrono::Utc::now().timestamp_millis();
+                *this.browse_cache.write().await = Some((ts, fresh.clone()));
+                this.persist_browse(&fresh, ts);
+            }
+        });
+    }
+
+    async fn fetch_browse_series(&self) -> anyhow::Result<Vec<Value>> {
+        let now = chrono::Utc::now().timestamp_millis();
+        if let Some((fetched_at, cached)) = self.browse_cache.read().await.as_ref() {
+            self.maybe_revalidate_browse(*fetched_at);
+            return Ok(cached.clone());
+        }
+
+        if let Some(ref lib) = self.library {
+            if let Some((json, fetched_at)) = lib.get_cached_catalog(self.id(), now) {
+                if let Ok(parsed) = serde_json::from_str::<Vec<Value>>(&json) {
+                    if !parsed.is_empty() {
+                        *self.browse_cache.write().await = Some((fetched_at, parsed.clone()));
+                        self.maybe_revalidate_browse(fetched_at);
+                        return Ok(parsed);
+                    }
+                }
+            }
+        }
+
+        let _guard = self.browse_fetch_lock.lock().await;
+        if let Some((_, cached)) = self.browse_cache.read().await.as_ref() {
+            return Ok(cached.clone());
+        }
+
+        let arr = self.fetch_browse_remote().await?;
+        let ts = chrono::Utc::now().timestamp_millis();
+        *self.browse_cache.write().await = Some((ts, arr.clone()));
+        self.persist_browse(&arr, ts);
         Ok(arr)
     }
 
@@ -391,5 +472,51 @@ impl Source for FlameComicsSource {
             .enumerate()
             .map(|(i, (_, url))| MangaPage::new(i, url, Some(referer.clone())))
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn flame_caches_browse_catalog_across_popular_latest_search() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+
+        let body = r#"<html><head><script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"series":[{"series_id":10,"title":"Solo Test","popularityRank":1,"last_edit":1700000000,"categories":["Action"]},{"series_id":11,"title":"Tower Test","popularityRank":2,"last_edit":1700000100,"categories":["Fantasy"]}]}}}</script></head><body></body></html>"#;
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let src = FlameComicsSource::new(format!("http://{}", addr), reqwest::Client::new());
+        let pop = src.popular(1).await.unwrap();
+        let lat = src.latest(1).await.unwrap();
+        let srch = src.search(1, "solo").await.unwrap();
+
+        assert_eq!(pop.items.len(), 2);
+        assert_eq!(lat.items.len(), 2);
+        assert_eq!(srch.items.len(), 1);
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "Flame should fetch /browse once and reuse cached catalog");
+        srv.abort();
     }
 }

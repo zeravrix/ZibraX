@@ -11,8 +11,8 @@ const FEED_CACHE_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
 #[derive(Clone)]
 pub struct LibraryStore {
-    root: PathBuf,
-    conn: Arc<Mutex<Connection>>,
+    pub(crate) root: PathBuf,
+    pub(crate) conn: Arc<Mutex<Connection>>,
 }
 
 impl LibraryStore {
@@ -93,7 +93,21 @@ impl LibraryStore {
                  upload_date INTEGER,
                  url TEXT,
                  is_locked INTEGER NOT NULL DEFAULT 0,
+                 position INTEGER NOT NULL DEFAULT 0,
                  PRIMARY KEY (manga_id, chapter_id)
+             );
+
+             CREATE TABLE IF NOT EXISTS cache_entries (
+                 cache_key TEXT PRIMARY KEY,
+                 kind TEXT NOT NULL,
+                 manga_id TEXT,
+                 source_id TEXT,
+                 level INTEGER NOT NULL DEFAULT 0,
+                 payload_json TEXT,
+                 file_path TEXT,
+                 size_bytes INTEGER NOT NULL DEFAULT 0,
+                 fetched_at INTEGER NOT NULL,
+                 last_accessed INTEGER NOT NULL
              );
 
              CREATE TABLE IF NOT EXISTS feed_cache (
@@ -114,6 +128,8 @@ impl LibraryStore {
              CREATE INDEX IF NOT EXISTS idx_library_added_at ON library_manga(added_at DESC);
              CREATE INDEX IF NOT EXISTS idx_reading_progress_manga ON reading_progress(manga_id);
              CREATE INDEX IF NOT EXISTS idx_chapter_progress_manga ON chapter_progress(manga_id);
+             CREATE INDEX IF NOT EXISTS idx_cache_level_access ON cache_entries(level, last_accessed);
+             CREATE INDEX IF NOT EXISTS idx_cache_manga ON cache_entries(manga_id);
              CREATE INDEX IF NOT EXISTS idx_feed_cache_upload ON feed_cache(COALESCE(upload_date, cached_at) DESC);",
         )?;
 
@@ -142,6 +158,10 @@ impl LibraryStore {
         // Idempotent migration for existing databases created before total_pages existed
         let _ = conn.execute("ALTER TABLE reading_progress ADD COLUMN total_pages INTEGER", []);
         let _ = conn.execute("ALTER TABLE chapter_progress ADD COLUMN total_pages INTEGER", []);
+        let _ = conn.execute(
+            "ALTER TABLE cached_chapters ADD COLUMN position INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
         // Separate user reading mark from source publication status, migrating old values once
         if conn
             .execute("ALTER TABLE library_manga ADD COLUMN user_status TEXT", [])
@@ -297,12 +317,14 @@ impl LibraryStore {
                 manga.user_status,
             ],
         )?;
+        Self::promote_manga_cache_locked(&conn, &manga.id, crate::cache::CacheLevel::Permanent);
         Ok(())
     }
 
     pub fn remove_favorite(&self, manga_id: &str) -> anyhow::Result<()> {
         let conn = self.conn.lock();
         conn.execute("DELETE FROM library_manga WHERE id = ?1", params![manga_id])?;
+        Self::demote_unfavorited_cache_locked(&conn, manga_id);
         drop(conn);
         self.cleanup_legacy_file("library", manga_id);
         Ok(())
@@ -313,7 +335,22 @@ impl LibraryStore {
         conn.execute("DELETE FROM history_manga WHERE id = ?1", params![manga_id])?;
         conn.execute("DELETE FROM reading_progress WHERE manga_id = ?1", params![manga_id])?;
         conn.execute("DELETE FROM chapter_progress WHERE manga_id = ?1", params![manga_id])?;
-        conn.execute("DELETE FROM cached_chapters WHERE manga_id = ?1", params![manga_id])?;
+        let is_fav = conn
+            .query_row(
+                "SELECT 1 FROM library_manga WHERE id = ?1",
+                params![manga_id],
+                |_| Ok(true),
+            )
+            .optional()
+            .unwrap_or(None)
+            .unwrap_or(false);
+        if !is_fav {
+            conn.execute("DELETE FROM cached_chapters WHERE manga_id = ?1", params![manga_id])?;
+            let _ = conn.execute(
+                "UPDATE cache_entries SET level = 0 WHERE manga_id = ?1",
+                params![manga_id],
+            );
+        }
         drop(conn);
         self.cleanup_legacy_file("history", manga_id);
         Ok(())
@@ -481,6 +518,7 @@ impl LibraryStore {
                 progress.updated_at,
             ],
         );
+        Self::promote_manga_cache_locked(&conn, &progress.manga_id, crate::cache::CacheLevel::Ttl72h);
     }
 
     pub fn latest_progress(&self, manga_id: &str) -> Option<ReadingProgress> {
