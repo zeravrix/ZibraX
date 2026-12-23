@@ -76,16 +76,32 @@ impl SelfHostedServerSource {
         h
     }
 
-    async fn get_json(&self, url: &str) -> Option<Value> {
+    async fn get_json(&self, url: &str) -> anyhow::Result<Value> {
         let mut req = self.client.get(url);
         for (k, v) in self.auth_headers() {
             req = req.header(k, v);
         }
-        let resp = req.send().await.ok()?;
-        if !resp.status().is_success() {
-            return None;
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("{} request failed ({}): {}", self.name, url, e))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            let snippet = body.trim().chars().take(160).collect::<String>();
+            anyhow::bail!("{} returned HTTP {}: {}", self.name, status, snippet);
         }
-        resp.json::<Value>().await.ok()
+        resp.json::<Value>()
+            .await
+            .map_err(|e| anyhow::anyhow!("{} invalid JSON response: {}", self.name, e))
+    }
+
+    fn series_cover_url(&self, full_id: &str, sid: &str) -> String {
+        if self.id == "KOMGA" {
+            format!("{}/thumbnail", full_id)
+        } else {
+            format!("{}/api/Image/series-cover?seriesId={}", self.server_url, sid)
+        }
     }
 }
 
@@ -107,19 +123,7 @@ impl Source for SelfHostedServerSource {
         } else {
             format!("{}/api/Series/all?pageNumber={}&pageSize=20", self.server_url, page.max(1))
         };
-        let mut req = self.client.get(&url);
-        for (k, v) in self.auth_headers() {
-            req = req.header(k, v);
-        }
-        let Ok(resp) = req.send().await else {
-            return Ok(MangaPageResult { items: Vec::new(), has_next_page: false });
-        };
-        if !resp.status().is_success() {
-            return Ok(MangaPageResult { items: Vec::new(), has_next_page: false });
-        }
-        let Ok(root) = resp.json::<Value>().await else {
-            return Ok(MangaPageResult { items: Vec::new(), has_next_page: false });
-        };
+        let root = self.get_json(&url).await?;
         let arr = root
             .get("content")
             .or_else(|| root.get("results"))
@@ -144,7 +148,7 @@ impl Source for SelfHostedServerSource {
                 format!("{}/api/Series/{}", self.server_url, sid)
             };
             let mut m = Manga::new(full_id.clone(), title, &self.id);
-            m.cover_url = Some(format!("{}/thumbnail", full_id));
+            m.cover_url = Some(self.series_cover_url(&full_id, &sid));
             items.push(m);
         }
         Ok(MangaPageResult {
@@ -166,9 +170,7 @@ impl Source for SelfHostedServerSource {
         } else {
             format!("{}/api/Search/search?queryString={}", self.server_url, q)
         };
-        let Some(root) = self.get_json(&url).await else {
-            return Ok(MangaPageResult { items: Vec::new(), has_next_page: false });
-        };
+        let root = self.get_json(&url).await?;
         let arr = root
             .get("content")
             .or_else(|| root.get("series"))
@@ -200,11 +202,7 @@ impl Source for SelfHostedServerSource {
                 format!("{}/api/Series/{}", self.server_url, sid)
             };
             let mut m = Manga::new(full_id.clone(), title, &self.id);
-            m.cover_url = Some(if self.id == "KOMGA" {
-                format!("{}/thumbnail", full_id)
-            } else {
-                format!("{}/api/Image/series-cover?seriesId={}", self.server_url, sid)
-            });
+            m.cover_url = Some(self.series_cover_url(&full_id, &sid));
             items.push(m);
         }
         Ok(MangaPageResult {
@@ -215,16 +213,15 @@ impl Source for SelfHostedServerSource {
 
     async fn details(&self, manga: &Manga) -> anyhow::Result<Manga> {
         let mut updated = manga.clone();
-        if let Some(root) = self.get_json(&manga.id).await {
-            if let Some(summary) = root
-                .get("metadata")
-                .and_then(|m| m.get("summary"))
-                .or_else(|| root.get("summary"))
-                .and_then(|v| v.as_str())
-            {
-                if !summary.trim().is_empty() {
-                    updated.description = summary.trim().to_string();
-                }
+        let root = self.get_json(&manga.id).await?;
+        if let Some(summary) = root
+            .get("metadata")
+            .and_then(|m| m.get("summary"))
+            .or_else(|| root.get("summary"))
+            .and_then(|v| v.as_str())
+        {
+            if !summary.trim().is_empty() {
+                updated.description = summary.trim().to_string();
             }
         }
         Ok(updated)
@@ -233,13 +230,11 @@ impl Source for SelfHostedServerSource {
     async fn chapters(&self, manga: &Manga) -> anyhow::Result<Vec<Chapter>> {
         let series_id = manga.id.trim_end_matches('/').rsplit('/').next().unwrap_or("");
         if series_id.is_empty() {
-            return Ok(Vec::new());
+            anyhow::bail!("{} series ID is empty for '{}'", self.name, manga.title);
         }
         if self.id == "KOMGA" {
             let url = format!("{}/api/v1/series/{}/books?size=500&sort=metadata.numberSort,asc", self.server_url, series_id);
-            let Some(root) = self.get_json(&url).await else {
-                return Ok(Vec::new());
-            };
+            let root = self.get_json(&url).await?;
             let arr = root.get("content").and_then(|v| v.as_array()).cloned().unwrap_or_default();
             let mut out = Vec::with_capacity(arr.len());
             for (idx, b) in arr.into_iter().enumerate() {
@@ -272,9 +267,7 @@ impl Source for SelfHostedServerSource {
 
         // Kavita volumes -> chapters
         let url = format!("{}/api/Series/volumes?seriesId={}", self.server_url, series_id);
-        let Some(root) = self.get_json(&url).await else {
-            return Ok(Vec::new());
-        };
+        let root = self.get_json(&url).await?;
         let vols = root.as_array().cloned().unwrap_or_default();
         let mut out = Vec::new();
         for v in vols {
@@ -314,9 +307,7 @@ impl Source for SelfHostedServerSource {
             }
         }
         if self.id == "KOMGA" {
-            let Some(root) = self.get_json(&chapter.id).await else {
-                return Ok(Vec::new());
-            };
+            let root = self.get_json(&chapter.id).await?;
             let arr = root.as_array().cloned().unwrap_or_default();
             return Ok(arr
                 .into_iter()
@@ -352,9 +343,10 @@ impl Source for SelfHostedServerSource {
             return Ok(Vec::new());
         }
         if page_count == 0 {
-            if let Some(info) = self.get_json(&format!("{}/api/Reader/chapter-info?chapterId={}", self.server_url, cid)).await {
-                page_count = info.get("pages").and_then(|p| p.as_u64()).unwrap_or(0) as usize;
-            }
+            let info = self
+                .get_json(&format!("{}/api/Reader/chapter-info?chapterId={}", self.server_url, cid))
+                .await?;
+            page_count = info.get("pages").and_then(|p| p.as_u64()).unwrap_or(0) as usize;
         }
         let pages = (0..page_count)
             .map(|i| {
@@ -367,5 +359,31 @@ impl Source for SelfHostedServerSource {
             })
             .collect();
         Ok(pages)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kavita_cover_url_uses_image_endpoint() {
+        let kavita = SelfHostedServerSource::new_kavita("http://localhost:5000");
+        assert_eq!(
+            kavita.series_cover_url("http://localhost:5000/api/Series/42", "42"),
+            "http://localhost:5000/api/Image/series-cover?seriesId=42"
+        );
+        let komga = SelfHostedServerSource::new_komga("http://localhost:25600");
+        assert_eq!(
+            komga.series_cover_url("http://localhost:25600/api/v1/series/abc", "abc"),
+            "http://localhost:25600/api/v1/series/abc/thumbnail"
+        );
+    }
+
+    #[tokio::test]
+    async fn server_surfaces_connection_error_instead_of_empty_list() {
+        let src = SelfHostedServerSource::new_kavita("http://127.0.0.1:1");
+        let err = src.popular(1).await.expect_err("must surface connection error");
+        assert!(err.to_string().contains("Kavita Server"));
     }
 }

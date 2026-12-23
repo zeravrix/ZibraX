@@ -7,6 +7,7 @@ use zibra_core::{Chapter, Manga, MangaPage, SourceTag};
 pub struct MangaDexSource {
     client: reqwest::Client,
     api_url: String,
+    preferred_lang: String,
 }
 
 impl MangaDexSource {
@@ -14,7 +15,82 @@ impl MangaDexSource {
         Self {
             client,
             api_url: "https://api.mangadex.org".to_string(),
+            preferred_lang: "en".to_string(),
         }
+    }
+
+    pub fn with_language(mut self, lang: impl Into<String>) -> Self {
+        let raw = lang.into().trim().to_ascii_lowercase();
+        self.preferred_lang = raw;
+        self
+    }
+
+    fn chapter_lang_query(&self) -> String {
+        match self.preferred_lang.as_str() {
+            "" | "all" | "multi" => "translatedLanguage[]=en&translatedLanguage[]=ar".to_string(),
+            code if code.chars().all(|c| c.is_ascii_lowercase() || c == '-') => {
+                format!("translatedLanguage[]={}", code)
+            }
+            _ => "translatedLanguage[]=en".to_string(),
+        }
+    }
+
+    fn parse_chapter_item(&self, item: &Value, manga_id: &str) -> Option<Chapter> {
+        let ch_id = item.get("id")?.as_str()?;
+        let attrs = item.get("attributes")?;
+
+        // Skip external-only chapters that host zero pages on MangaDex
+        let pages_count = attrs.get("pages").and_then(|v| v.as_u64());
+        let has_external = attrs
+            .get("externalUrl")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.trim().is_empty());
+        if has_external && pages_count.unwrap_or(0) == 0 {
+            return None;
+        }
+        if pages_count == Some(0) {
+            return None;
+        }
+
+        let raw_num = attrs
+            .get("chapter")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let ch_title = attrs.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let (label, number) = match raw_num {
+            Some(num_str) => {
+                let lbl = if ch_title.is_empty() {
+                    format!("Chapter {}", num_str)
+                } else {
+                    format!("Ch. {} - {}", num_str, ch_title)
+                };
+                (lbl, num_str.parse::<f32>().ok())
+            }
+            None => {
+                let lbl = if ch_title.is_empty() {
+                    "Oneshot".to_string()
+                } else {
+                    format!("Oneshot - {}", ch_title)
+                };
+                (lbl, None)
+            }
+        };
+
+        let mut ch = Chapter::new(
+            ch_id.to_string(),
+            manga_id.to_string(),
+            label,
+            number,
+            "MANGADEX",
+        );
+        ch.upload_date = attrs
+            .get("readableAt")
+            .or_else(|| attrs.get("publishAt"))
+            .or_else(|| attrs.get("updatedAt"))
+            .and_then(|v| v.as_str())
+            .and_then(parse_upload_date);
+        Some(ch)
     }
 
     fn parse_manga_data(&self, data: &Value) -> Option<Manga> {
@@ -29,9 +105,16 @@ impl MangaDexSource {
             .unwrap_or("Untitled")
             .to_string();
 
-        let desc = attrs
-            .get("description")
-            .and_then(|d| d.get("en"))
+        let desc_obj = attrs.get("description");
+        let desc = desc_obj
+            .and_then(|d| {
+                if !self.preferred_lang.is_empty() && self.preferred_lang != "all" {
+                    d.get(&self.preferred_lang)
+                } else {
+                    None
+                }
+            })
+            .or_else(|| desc_obj.and_then(|d| d.get("en")))
             .and_then(|v| v.as_str())
             .unwrap_or_default()
             .to_string();
@@ -39,15 +122,44 @@ impl MangaDexSource {
         let orig_lang = attrs.get("originalLanguage").and_then(|l| l.as_str()).unwrap_or("");
         let is_manhwa = orig_lang == "ko" || orig_lang == "zh";
 
+        let status = attrs.get("status").and_then(|s| s.as_str()).map(|s| match s {
+            "ongoing" => "Ongoing".to_string(),
+            "completed" => "Completed".to_string(),
+            "hiatus" => "Hiatus".to_string(),
+            "cancelled" => "Cancelled".to_string(),
+            other => other.to_string(),
+        });
+
         let mut cover_file = None;
+        let mut author = None;
+        let mut artist = None;
         if let Some(rels) = data.get("relationships").and_then(|r| r.as_array()) {
             for rel in rels {
-                if rel.get("type").and_then(|t| t.as_str()) == Some("cover_art") {
-                    cover_file = rel
-                        .get("attributes")
-                        .and_then(|a| a.get("fileName"))
-                        .and_then(|f| f.as_str())
-                        .map(String::from);
+                match rel.get("type").and_then(|t| t.as_str()) {
+                    Some("cover_art") => {
+                        cover_file = rel
+                            .get("attributes")
+                            .and_then(|a| a.get("fileName"))
+                            .and_then(|f| f.as_str())
+                            .map(String::from);
+                    }
+                    Some("author") if author.is_none() => {
+                        author = rel
+                            .get("attributes")
+                            .and_then(|a| a.get("name"))
+                            .and_then(|n| n.as_str())
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty());
+                    }
+                    Some("artist") if artist.is_none() => {
+                        artist = rel
+                            .get("attributes")
+                            .and_then(|a| a.get("name"))
+                            .and_then(|n| n.as_str())
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty());
+                    }
+                    _ => {}
                 }
             }
         }
@@ -80,6 +192,9 @@ impl MangaDexSource {
         let mut m = Manga::new(id, title, "MANGADEX");
         m.cover_url = cover_url;
         m.description = desc;
+        m.author = author;
+        m.artist = artist;
+        m.status = status;
         m.genres = genres;
         m.is_manhwa = is_manhwa;
         m.enrich_manhwa_tags();
@@ -171,7 +286,10 @@ impl Source for MangaDexSource {
     }
 
     async fn details(&self, manga: &Manga) -> anyhow::Result<Manga> {
-        let url = format!("{}/manga/{}?includes[]=cover_art", self.api_url, manga.id);
+        let url = format!(
+            "{}/manga/{}?includes[]=cover_art&includes[]=author&includes[]=artist",
+            self.api_url, manga.id
+        );
         let root = self.get_json(&url).await?;
         if let Some(data) = root.get("data") {
             if let Some(m) = self.parse_manga_data(data) {
@@ -186,11 +304,12 @@ impl Source for MangaDexSource {
         let mut seen = std::collections::HashSet::new();
         let limit = 500usize;
         let mut offset = 0usize;
+        let lang_q = self.chapter_lang_query();
 
         for _batch in 0..30 {
             let url = format!(
-                "{}/manga/{}/feed?limit={}&offset={}&translatedLanguage[]=en&translatedLanguage[]=ar&order[chapter]=desc",
-                self.api_url, manga.id, limit, offset
+                "{}/manga/{}/feed?limit={}&offset={}&{}&order[chapter]=desc",
+                self.api_url, manga.id, limit, offset, lang_q
             );
             let root = self.get_json(&url).await?;
             let Some(arr) = root.get("data").and_then(|d| d.as_array()) else {
@@ -206,34 +325,18 @@ impl Source for MangaDexSource {
                 if !seen.insert(ch_id.to_string()) {
                     continue;
                 }
-                let Some(attrs) = item.get("attributes") else { continue };
-                let ch_num_str = attrs.get("chapter").and_then(|v| v.as_str()).unwrap_or("1");
-                let ch_title = attrs.get("title").and_then(|v| v.as_str()).unwrap_or("");
-                let label = if ch_title.is_empty() {
-                    format!("Chapter {}", ch_num_str)
-                } else {
-                    format!("Ch. {} - {}", ch_num_str, ch_title)
-                };
-                let mut ch = Chapter::new(
-                    ch_id.to_string(),
-                    manga.id.clone(),
-                    label,
-                    ch_num_str.parse::<f32>().ok(),
-                    "MANGADEX",
-                );
-                ch.upload_date = attrs
-                    .get("readableAt")
-                    .or_else(|| attrs.get("publishAt"))
-                    .or_else(|| attrs.get("updatedAt"))
-                    .and_then(|v| v.as_str())
-                    .and_then(parse_upload_date);
-                list.push(ch);
-                added += 1;
+                if let Some(ch) = self.parse_chapter_item(item, &manga.id) {
+                    list.push(ch);
+                    added += 1;
+                }
             }
 
             let total = root.get("total").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
             offset += arr.len();
-            if added == 0 || arr.len() < limit || (total > 0 && offset >= total) {
+            if added == 0 && offset >= total {
+                break;
+            }
+            if arr.len() < limit || (total > 0 && offset >= total) {
                 break;
             }
         }
@@ -265,5 +368,65 @@ impl Source for MangaDexSource {
             }
         }
         Ok(pages)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_author_artist_status_and_preferred_lang() {
+        let src = MangaDexSource::new(reqwest::Client::new()).with_language("ar");
+        assert_eq!(src.chapter_lang_query(), "translatedLanguage[]=ar");
+
+        let payload = json!({
+            "id": "m-1",
+            "attributes": {
+                "title": { "en": "Test Manga" },
+                "description": { "en": "EN desc", "ar": "AR desc" },
+                "originalLanguage": "ko",
+                "status": "hiatus",
+                "tags": []
+            },
+            "relationships": [
+                { "type": "author", "attributes": { "name": "Kim Author" } },
+                { "type": "artist", "attributes": { "name": "Park Artist" } },
+                { "type": "cover_art", "attributes": { "fileName": "cov.jpg" } }
+            ]
+        });
+        let m = src.parse_manga_data(&payload).unwrap();
+        assert_eq!(m.author.as_deref(), Some("Kim Author"));
+        assert_eq!(m.artist.as_deref(), Some("Park Artist"));
+        assert_eq!(m.status.as_deref(), Some("Hiatus"));
+        assert_eq!(m.description, "AR desc");
+    }
+
+    #[test]
+    fn labels_oneshot_and_skips_external_zero_page_chapters() {
+        let src = MangaDexSource::new(reqwest::Client::new());
+        let external = json!({
+            "id": "c-ext",
+            "attributes": { "chapter": "5", "externalUrl": "https://example.com/ch5", "pages": 0 }
+        });
+        assert!(src.parse_chapter_item(&external, "m-1").is_none());
+
+        let oneshot = json!({
+            "id": "c-one",
+            "attributes": { "chapter": null, "title": "", "pages": 12 }
+        });
+        let ch = src.parse_chapter_item(&oneshot, "m-1").unwrap();
+        assert_eq!(ch.title, "Oneshot");
+        assert_eq!(ch.number, None);
+
+        let oneshot_titled = json!({
+            "id": "c-one2",
+            "attributes": { "chapter": null, "title": "Pilot", "pages": 18 }
+        });
+        assert_eq!(
+            src.parse_chapter_item(&oneshot_titled, "m-1").unwrap().title,
+            "Oneshot - Pilot"
+        );
     }
 }

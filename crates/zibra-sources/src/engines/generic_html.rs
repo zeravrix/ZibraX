@@ -8,7 +8,12 @@ use async_trait::async_trait;
 use scraper::{ElementRef, Html, Selector};
 use std::collections::{HashMap, HashSet};
 use once_cell::sync::Lazy;
+use parking_lot::RwLock;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use zibra_core::{Chapter, Manga, MangaPage, SourceTag};
+
+const MAX_PROBE_DURATION: Duration = Duration::from_secs(12);
 
 // Compiled once: parse_generic_card runs per card (and per anchor inside it).
 static A_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("a[href]").unwrap());
@@ -21,7 +26,8 @@ static DETAIL_TITLE_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("h1, .ent
 static DETAIL_DESC_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".description-summary, .summary__content, .entry-content[itemprop=description], .description, #noidungm, .panel-story-info-description, .post-content").unwrap());
 static DETAIL_IMG_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".summary_image img, .thumb img, .info-image img, .manga-thumb img, .cover img, .poster img").unwrap());
 static DETAIL_GENRE_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".genres-content a, .mgen a, a[href*='genre'], .genre a").unwrap());
-static CH_LINK_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".chapter-item a, .wp-manga-chapter a, .listing-chapters_wrap a, #chapterlist li a, .eplister ul li a, .row-content-chapter a, .chapter-list a, #nt_listchapter a, .list-chapter a, ul.chapters a, .list-chapters a, .list .element .title a, a.chapter-name, a[href*='/chapter'], a[href*='/episode'], a[href*='/chapitre'], a[href*='/ch-'], a[href*='/read/']").unwrap());
+static CH_CONTAINER_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse(".chapter-item a, .wp-manga-chapter a, .listing-chapters_wrap a, #chapterlist li a, .eplister ul li a, .row-content-chapter a, .chapter-list a, #nt_listchapter a, .list-chapter a, ul.chapters a, .list-chapters a, .list .element .title a, a.chapter-name").unwrap());
+static CH_LINK_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("a[href*='/chapter'], a[href*='/episode'], a[href*='/chapitre'], a[href*='/ch-'], a[href*='/read/']").unwrap());
 static CH_DATE_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("span.chapter-release-date, .chapterdate, time, .chapter-time, span.date, .date, .published").unwrap());
 static NEXT_PAGE_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("a[rel='next'], .pagination a.next, a.next.page-numbers, .wp-pagenavi a.nextpostslink").unwrap());
 
@@ -34,6 +40,7 @@ pub struct GenericHtmlEngine {
     tags: Vec<SourceTag>,
     client: reqwest::Client,
     list_path: Option<String>,
+    working_list_path: Arc<RwLock<Option<String>>>,
 }
 
 impl GenericHtmlEngine {
@@ -55,6 +62,7 @@ impl GenericHtmlEngine {
             tags,
             client,
             list_path: None,
+            working_list_path: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -264,7 +272,24 @@ impl GenericHtmlEngine {
 
     async fn fetch_list_page(&self, page: u32, query: Option<&str>, latest: bool) -> anyhow::Result<MangaPageResult> {
         let p = page.max(1);
-        let candidates = self.list_candidates(p, query, latest);
+        let mut candidates = self.list_candidates(p, query, latest);
+        if query.is_none() {
+            if let Some(ref wp) = *self.working_list_path.read() {
+                let prioritized = if wp.is_empty() {
+                    if p <= 1 {
+                        self.base_url.clone()
+                    } else {
+                        format!("{}/page/{}/", self.base_url, p)
+                    }
+                } else if p <= 1 {
+                    format!("{}/{}/", self.base_url, wp)
+                } else {
+                    format!("{}/{}/page/{}/", self.base_url, wp, p)
+                };
+                candidates.retain(|c| c != &prioritized);
+                candidates.insert(0, prioritized);
+            }
+        }
 
         let card_sel = &*LIST_CARD_SEL;
         let link_sel = &*LIST_LINK_SEL;
@@ -272,14 +297,21 @@ impl GenericHtmlEngine {
         let mut items = Vec::new();
         let mut seen = HashSet::new();
         let mut last_err = None;
+        let deadline = Instant::now() + MAX_PROBE_DURATION;
 
         for u in candidates {
+            if Instant::now() >= deadline {
+                if last_err.is_none() {
+                    last_err = Some(anyhow::anyhow!("Probe timed out after {}s on {}", MAX_PROBE_DURATION.as_secs(), self.name));
+                }
+                break;
+            }
             match self.fetch_html(&u).await {
                 Ok(html) if html.len() > 200 => {
                     let doc = Html::parse_document(&html);
                     let mut found = Vec::new();
 
-                    for card in doc.select(&card_sel) {
+                    for card in doc.select(card_sel) {
                         if let Some(m) = self.parse_generic_card(card, &u) {
                             if seen.insert(m.id.clone()) {
                                 found.push(m);
@@ -288,7 +320,7 @@ impl GenericHtmlEngine {
                     }
 
                     if found.is_empty() {
-                        for link in doc.select(&link_sel) {
+                        for link in doc.select(link_sel) {
                             if let Some(m) = self.parse_generic_card(link, &u) {
                                 if seen.insert(m.id.clone()) {
                                     found.push(m);
@@ -298,6 +330,15 @@ impl GenericHtmlEngine {
                     }
 
                     if !found.is_empty() {
+                        if query.is_none() {
+                            if let Some(rest) = u.strip_prefix(&self.base_url) {
+                                let path = rest.split('?').next().unwrap_or("").trim_matches('/');
+                                let seg = path.split('/').next().unwrap_or("");
+                                if seg != "page" {
+                                    *self.working_list_path.write() = Some(seg.to_string());
+                                }
+                            }
+                        }
                         items = found;
                         break;
                     }
@@ -404,11 +445,14 @@ impl Source for GenericHtmlEngine {
             |_, url| async move { self.fetch_html(&url).await },
             |_, page_url, html| {
                 let doc = Html::parse_document(html);
-                let ch_sel = &*CH_LINK_SEL;
+                let mut links: Vec<_> = doc.select(&CH_CONTAINER_SEL).collect();
+                if links.is_empty() {
+                    links = doc.select(&CH_LINK_SEL).collect();
+                }
                 let mut chapters = Vec::new();
                 let mut seen = HashSet::new();
 
-                for link in doc.select(ch_sel) {
+                for link in links {
                     let Some(href) = link.value().attr("href") else { continue };
                     let Some(full_url) = resolve_url(page_url, href) else { continue };
                     if full_url == manga_id || !seen.insert(full_url.clone()) {

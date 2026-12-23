@@ -77,7 +77,10 @@ impl LiveSourceRegistry {
                 .unwrap_or_else(|| default_url.to_string())
         };
         let mut sources: Vec<Arc<dyn Source>> = vec![
-            Arc::new(MangaDexSource::new(client.clone())),
+            Arc::new(
+                MangaDexSource::new(client.clone())
+                    .with_language(settings.preferred_source_language.clone()),
+            ),
             Arc::new(MangaSwatSource::new(client.clone())),
             Arc::new(AzoraSource::new(client.clone())),
             Arc::new(TeamXSource::new(client.clone())),

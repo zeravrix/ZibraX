@@ -15,12 +15,28 @@ static CL_LOAD_REGEX: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#"(?i)cl\.load\s*\(\s*[^)]*?['"]([^'"]+)['"]"#).unwrap());
 static LABEL_SEL: Lazy<Selector> =
     Lazy::new(|| Selector::parse(".post-labels a, a[rel='tag'], .tags a, a[href*='/search/label/']").unwrap());
-static CH_HTML_SEL: Lazy<Selector> = Lazy::new(|| {
+static CH_CONTAINER_SEL: Lazy<Selector> = Lazy::new(|| {
     Selector::parse(
-        ".cl a[href], #cl a[href], #chapterlist a[href], .chapter-list a[href], ul.chapters a[href], .episodelist a[href], #Daftar_Chapter a[href], a[href*='chapter'], a[href*='ch-'], a[href*='episode']",
+        ".cl a[href], #cl a[href], #chapterlist a[href], .chapter-list a[href], ul.chapters a[href], .episodelist a[href], #Daftar_Chapter a[href]",
     )
     .unwrap()
 });
+static CH_HTML_SEL: Lazy<Selector> = Lazy::new(|| {
+    Selector::parse(
+        "a[href*='chapter'], a[href*='ch-'], a[href*='episode']",
+    )
+    .unwrap()
+});
+static DETAIL_OG_IMG_SEL: Lazy<Selector> =
+    Lazy::new(|| Selector::parse("meta[property='og:image'], .thumb img, .post-body img, img[itemprop='image']").unwrap());
+static DETAIL_TITLE_SEL: Lazy<Selector> =
+    Lazy::new(|| Selector::parse("h1.entry-title, h1.post-title, h1[itemprop='name'], h1").unwrap());
+static DETAIL_DESC_SEL: Lazy<Selector> =
+    Lazy::new(|| Selector::parse("#synopsis, .synopsis, .entry-content[itemprop='description']").unwrap());
+static DETAIL_DESC_META_SEL: Lazy<Selector> =
+    Lazy::new(|| Selector::parse("meta[name='description'], meta[property='og:description']").unwrap());
+static DETAIL_STATUS_SEL: Lazy<Selector> =
+    Lazy::new(|| Selector::parse(".status, span.status, [data-status]").unwrap());
 static CH_DATE_SEL: Lazy<Selector> =
     Lazy::new(|| Selector::parse("span.chapter-release-date, .chapterdate, time, span.date").unwrap());
 
@@ -158,6 +174,86 @@ impl ZeistEngine {
             }
         }
     }
+
+    fn parse_details_from_html(&self, html: &str, orig: &Manga) -> Manga {
+        let mut updated = orig.clone();
+        let doc = Html::parse_document(html);
+        if let Some(t) = doc.select(&DETAIL_TITLE_SEL).next() {
+            let txt = t.text().collect::<String>().trim().to_string();
+            if !txt.is_empty() {
+                updated.title = txt;
+            }
+        }
+        if let Some(el) = doc.select(&DETAIL_OG_IMG_SEL).next() {
+            let img = el
+                .value()
+                .attr("content")
+                .or_else(|| el.value().attr("data-src"))
+                .or_else(|| el.value().attr("src"))
+                .and_then(|s| resolve_url(&orig.id, s));
+            if img.is_some() {
+                updated.cover_url = img;
+            }
+        }
+        let desc = doc
+            .select(&DETAIL_DESC_SEL)
+            .next()
+            .map(|el| el.text().collect::<String>().trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                doc.select(&DETAIL_DESC_META_SEL)
+                    .next()
+                    .and_then(|el| el.value().attr("content"))
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
+        if let Some(d) = desc {
+            updated.description = d;
+        }
+        if let Some(st) = doc.select(&DETAIL_STATUS_SEL).next() {
+            let s = st.text().collect::<String>().trim().to_string();
+            if !s.is_empty() {
+                updated.status = Some(s);
+            }
+        }
+        let genres: Vec<String> = doc
+            .select(&LABEL_SEL)
+            .map(|e| e.text().collect::<String>().trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !genres.is_empty() {
+            updated.genres = genres;
+        }
+        updated.enrich_manhwa_tags();
+        updated
+    }
+
+    fn extract_chapters_from_html(&self, doc: &Html, manga_id: &str, seen: &mut HashSet<String>) -> Vec<Chapter> {
+        let mut container_links: Vec<_> = doc.select(&CH_CONTAINER_SEL).collect();
+        if container_links.is_empty() {
+            container_links = doc.select(&CH_HTML_SEL).collect();
+        }
+        let mut out = Vec::new();
+        for a in container_links {
+            let Some(href) = a.value().attr("href") else { continue };
+            let Some(full_url) = resolve_url(manga_id, href) else { continue };
+            let lower = full_url.to_ascii_lowercase();
+            if full_url.trim_end_matches('/') == manga_id.trim_end_matches('/')
+                || lower.contains("/search/label/")
+                || lower.contains('#')
+                || !seen.insert(full_url.clone())
+            {
+                continue;
+            }
+            let title = a.text().collect::<String>().trim().to_string();
+            let label = if title.is_empty() { "Chapter".to_string() } else { title };
+            let num = parse_chapter_number(&label);
+            let mut ch = Chapter::new(full_url, manga_id.to_string(), label, num, &self.id);
+            ch.upload_date = extract_element_upload_date(a, &CH_DATE_SEL);
+            out.push(ch);
+        }
+        out
+    }
 }
 
 #[async_trait]
@@ -227,7 +323,8 @@ impl Source for ZeistEngine {
     }
 
     async fn details(&self, manga: &Manga) -> anyhow::Result<Manga> {
-        Ok(manga.clone())
+        let html = fetch_html_resilient(&self.client, &manga.id, Some(&format!("{}/", self.base_url))).await?;
+        Ok(self.parse_details_from_html(&html, manga))
     }
 
     async fn chapters(&self, manga: &Manga) -> anyhow::Result<Vec<Chapter>> {
@@ -245,24 +342,7 @@ impl Source for ZeistEngine {
                 }
             }
             let doc = Html::parse_document(&html);
-            for a in doc.select(&CH_HTML_SEL) {
-                let Some(href) = a.value().attr("href") else { continue };
-                let Some(full_url) = resolve_url(&manga.id, href) else { continue };
-                let lower = full_url.to_ascii_lowercase();
-                if full_url.trim_end_matches('/') == manga.id.trim_end_matches('/')
-                    || lower.contains("/search/label/")
-                    || lower.contains("#")
-                    || !seen.insert(full_url.clone())
-                {
-                    continue;
-                }
-                let title = a.text().collect::<String>().trim().to_string();
-                let label = if title.is_empty() { "Chapter".to_string() } else { title };
-                let num = parse_chapter_number(&label);
-                let mut ch = Chapter::new(full_url, manga.id.clone(), label, num, &self.id);
-                ch.upload_date = extract_element_upload_date(a, &CH_DATE_SEL);
-                list.push(ch);
-            }
+            list.extend(self.extract_chapters_from_html(&doc, &manga.id, &mut seen));
             for tag_el in doc.select(&LABEL_SEL) {
                 let lbl = tag_el.text().collect::<String>().trim().to_string();
                 if !lbl.is_empty()
@@ -330,5 +410,43 @@ impl Source for ZeistEngine {
             ".post-body img, #reader img, .separator img, article img, #readerarea img",
             &headers,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn details_and_container_scoped_chapters_parse_cleanly() {
+        let src = ZeistEngine::new("Z", "Zeist", "https://zeist.test", "en", 1, vec![], reqwest::Client::new());
+        let html = r#"
+            <html><head>
+              <meta property="og:image" content="https://zeist.test/cover.jpg" />
+              <meta name="description" content="Fallback desc" />
+            </head><body>
+              <h1 class="entry-title">Hero Story</h1>
+              <div id="synopsis">Full synopsis text</div>
+              <span class="status">Ongoing</span>
+              <div class="post-labels"><a href="/search/label/Action">Action</a></div>
+              <nav><a href="https://zeist.test/chapter-99-nav">Related Nav</a></nav>
+              <div id="chapterlist">
+                <a href="https://zeist.test/chapter-1">Chapter 1</a>
+              </div>
+            </body></html>
+        "#;
+        let orig = Manga::new("https://zeist.test/hero", "Hero", "Z");
+        let d = src.parse_details_from_html(html, &orig);
+        assert_eq!(d.title, "Hero Story");
+        assert_eq!(d.description, "Full synopsis text");
+        assert_eq!(d.cover_url.as_deref(), Some("https://zeist.test/cover.jpg"));
+        assert_eq!(d.status.as_deref(), Some("Ongoing"));
+        assert_eq!(d.genres, vec!["Action"]);
+
+        let doc = Html::parse_document(html);
+        let mut seen = HashSet::new();
+        let chs = src.extract_chapters_from_html(&doc, &orig.id, &mut seen);
+        assert_eq!(chs.len(), 1, "must ignore nav chapter link outside container");
+        assert_eq!(chs[0].title, "Chapter 1");
     }
 }

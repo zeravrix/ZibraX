@@ -8,7 +8,12 @@ use async_trait::async_trait;
 use scraper::{ElementRef, Html, Selector};
 use std::collections::{HashMap, HashSet};
 use once_cell::sync::Lazy;
+use parking_lot::RwLock;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use zibra_core::{Chapter, Manga, MangaPage, SourceTag};
+
+const MAX_PROBE_DURATION: Duration = Duration::from_secs(12);
 
 // Compiled once: parse_card runs for every card of every listing page.
 static LINK_SEL: Lazy<Selector> = Lazy::new(|| Selector::parse("a[href*='/manga/'], a[href*='/series/'], a[href*='/serie/'], a[href*='/comics/'], a[href*='/comic/'], a[href*='/webtoon/'], a[href*='/webtoons/'], a[href*='/manhwa/'], a[href*='/manhua/'], a[href*='/komik/'], a[href*='/titles/'], a[href*='/project/'], .post-title a, .entry-title a, .item-title a, h3 a, h4 a, h5 a, .thumb a, a").unwrap());
@@ -34,6 +39,7 @@ pub struct MadaraEngine {
     tags: Vec<SourceTag>,
     client: reqwest::Client,
     list_path: Option<String>,
+    working_list_path: Arc<RwLock<Option<String>>>,
 }
 
 impl MadaraEngine {
@@ -55,6 +61,7 @@ impl MadaraEngine {
             tags,
             client,
             list_path: None,
+            working_list_path: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -196,36 +203,78 @@ impl MadaraEngine {
     fn sorted_archive_candidates(&self, page: u32, order: &str) -> Vec<String> {
         let p = page.max(1);
         let mut list = Vec::new();
-        if let Some(ref lp) = self.list_path {
-            if p > 1 {
-                list.push(format!("{}/{}/page/{}/?m_orderby={}", self.base_url, lp, p, order));
+        let remembered = self.working_list_path.read().clone();
+        if let Some(ref wp) = remembered {
+            let pat = if wp.is_empty() {
+                if p > 1 {
+                    format!("{}/page/{}/?m_orderby={}", self.base_url, p, order)
+                } else {
+                    format!("{}/?m_orderby={}", self.base_url, order)
+                }
+            } else if p > 1 {
+                format!("{}/{}/page/{}/?m_orderby={}", self.base_url, wp, p, order)
             } else {
-                list.push(format!("{}/{}/?m_orderby={}", self.base_url, lp, order));
+                format!("{}/{}/?m_orderby={}", self.base_url, wp, order)
+            };
+            list.push(pat);
+        }
+        if let Some(ref lp) = self.list_path {
+            let u = if p > 1 {
+                format!("{}/{}/page/{}/?m_orderby={}", self.base_url, lp, p, order)
+            } else {
+                format!("{}/{}/?m_orderby={}", self.base_url, lp, order)
+            };
+            if !list.contains(&u) {
+                list.push(u);
             }
         }
         let bases = ["manga", "webtoons", "series", "comics", "manhwa"];
         if p > 1 {
             for b in bases {
-                list.push(format!("{}/{}/page/{}/?m_orderby={}", self.base_url, b, p, order));
+                let u = format!("{}/{}/page/{}/?m_orderby={}", self.base_url, b, p, order);
+                if !list.contains(&u) {
+                    list.push(u);
+                }
             }
             list.push(format!("{}/page/{}/?s=&post_type=wp-manga&m_orderby={}", self.base_url, p, order));
             list.push(format!("{}/page/{}/?m_orderby={}", self.base_url, p, order));
         } else {
             for b in bases {
-                list.push(format!("{}/{}/?m_orderby={}", self.base_url, b, order));
+                let u = format!("{}/{}/?m_orderby={}", self.base_url, b, order);
+                if !list.contains(&u) {
+                    list.push(u);
+                }
             }
             list.push(format!("{}/?m_orderby={}", self.base_url, order));
         }
         list
     }
 
+    fn record_working_path(&self, url: &str) {
+        if let Some(rest) = url.strip_prefix(&self.base_url) {
+            let path = rest.split('?').next().unwrap_or("").trim_matches('/');
+            let base_seg = path.split('/').next().unwrap_or("");
+            if base_seg != "page" {
+                *self.working_list_path.write() = Some(base_seg.to_string());
+            }
+        }
+    }
+
     async fn try_candidates(&self, candidates: Vec<String>) -> anyhow::Result<(Vec<Manga>, Option<anyhow::Error>)> {
         let mut last_err = None;
+        let deadline = Instant::now() + MAX_PROBE_DURATION;
         for u in candidates {
+            if Instant::now() >= deadline {
+                if last_err.is_none() {
+                    last_err = Some(anyhow::anyhow!("Probe timed out after {}s on {}", MAX_PROBE_DURATION.as_secs(), self.name));
+                }
+                break;
+            }
             match self.fetch_html(&u).await {
                 Ok(html) if html.len() > 200 => {
                     let found = self.parse_listing(&html, &u);
                     if !found.is_empty() {
+                        self.record_working_path(&u);
                         return Ok((found, None));
                     }
                 }
@@ -636,6 +685,14 @@ mod tests {
         assert_eq!(merged.len(), 120);
         assert_eq!(merged.first().unwrap().number, Some(120.0));
         assert_eq!(merged.last().unwrap().number, Some(1.0));
+    }
+
+    #[test]
+    fn remembers_working_list_path_for_next_requests() {
+        let src = MadaraEngine::new("M", "Madara", "https://madara.test", "en", 1, vec![], reqwest::Client::new());
+        src.record_working_path("https://madara.test/webtoons/?m_orderby=latest");
+        let cands = src.sorted_archive_candidates(2, "latest");
+        assert_eq!(cands[0], "https://madara.test/webtoons/page/2/?m_orderby=latest");
     }
 
     #[tokio::test]
