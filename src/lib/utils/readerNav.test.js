@@ -14,6 +14,7 @@ import {
   computeCoverGridColumns,
   formatFeedDateGroup,
   groupFeedItemsByDate,
+  pickNewestChapter,
   groupHistoryByDate,
   computeMangaProgressRatio,
   computeVirtualWindow,
@@ -229,6 +230,29 @@ test('feed groups items by Today, Yesterday, and dd.mm newest-first', () => {
       ['Unknown', ['none']],
     ]
   );
+});
+
+test('pickNewestChapter prefers latest upload_date, then highest number', () => {
+  const dated = pickNewestChapter([
+    { id: 'c10', title: 'Ch 10', number: 10, upload_date: 1000 },
+    { id: 'c12', title: 'Ch 12', number: 12, upload_date: 3000 },
+    { id: 'c99-bonus', title: 'Bonus 99', number: 99, upload_date: 2000 },
+    { id: 'c-nodate', title: 'Ch 50', number: 50, upload_date: null },
+  ]);
+  assert.equal(dated.id, 'c12');
+
+  const tiedDate = pickNewestChapter([
+    { id: 'c11', title: 'Ch 11', number: 11, upload_date: 5000 },
+    { id: 'c12', title: 'Ch 12', number: 12, upload_date: 5000 },
+  ]);
+  assert.equal(tiedDate.id, 'c12');
+
+  const undated = pickNewestChapter([
+    { id: 'c5', title: 'Ch 5', number: 5, upload_date: null },
+    { id: 'c12', title: 'Ch 12', number: 12, upload_date: null },
+    { id: 'c8', title: 'Ch 8', number: 8, upload_date: null },
+  ]);
+  assert.equal(undated.id, 'c12');
 });
 
 test('history groups by last_read_at and places opened-only items last', () => {

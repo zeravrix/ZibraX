@@ -376,6 +376,7 @@ impl LibraryStore {
     pub fn remove_favorite(&self, manga_id: &str) -> anyhow::Result<()> {
         let conn = self.conn.lock();
         conn.execute("DELETE FROM library_manga WHERE id = ?1", params![manga_id])?;
+        conn.execute("DELETE FROM feed_cache WHERE manga_id = ?1", params![manga_id])?;
         Self::demote_unfavorited_cache_locked(&conn, manga_id);
         drop(conn);
         self.cleanup_legacy_file("library", manga_id);
@@ -866,7 +867,7 @@ impl LibraryStore {
                     chapter_id = excluded.chapter_id,
                     chapter_title = excluded.chapter_title,
                     chapter_number = excluded.chapter_number,
-                    upload_date = COALESCE(excluded.upload_date, feed_cache.upload_date),
+                    upload_date = excluded.upload_date,
                     chapter_url = COALESCE(excluded.chapter_url, feed_cache.chapter_url),
                     cached_at = excluded.cached_at",
             )?;

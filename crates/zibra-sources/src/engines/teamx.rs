@@ -102,7 +102,8 @@ impl TeamXSource {
             };
             let num = num_attr.parse::<f32>().ok().or_else(|| parse_chapter_number(&title));
             let mut ch = Chapter::new(full_url, manga_id.to_string(), title, num, "TEAMX");
-            ch.upload_date = extract_element_upload_date(a, &CH_DATE_SEL);
+            ch.upload_date = extract_element_upload_date(el, &CH_DATE_SEL)
+                .or_else(|| extract_element_upload_date(a, &CH_DATE_SEL));
             chapters.push(ch);
         }
 

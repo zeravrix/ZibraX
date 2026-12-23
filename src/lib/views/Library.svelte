@@ -13,7 +13,6 @@
     mediaUrl,
     plainSnapshot,
     cacheEntryToFeedItem,
-    mergeFeedItems,
     syncFeed,
     isFeedSyncing,
   } from '../stores/app.svelte.js';
@@ -82,8 +81,9 @@
 
   function handleFeedUpdatedEvent(e) {
     if (mode !== 'feed') return;
-    const { cachedItems = [], liveItems = [] } = e?.detail || {};
-    feedItems = mergeFeedItems(cachedItems, liveItems);
+    if (Array.isArray(e?.detail?.items)) {
+      feedItems = e.detail.items;
+    }
     loading = false;
   }
 
@@ -98,7 +98,12 @@
     try {
       const res = await syncFeed({ forceRefresh: true, notifyOnNew: false });
       const newCount = res?.newCount || 0;
-      notify(newCount > 0 ? `Found ${newCount} new chapter${newCount === 1 ? '' : 's'}` : 'Feed is up to date');
+      const failedCount = res?.failedCount || 0;
+      const failSuffix = failedCount > 0 ? ` (${failedCount} source${failedCount === 1 ? '' : 's'} failed)` : '';
+      notify(
+        (newCount > 0 ? `Found ${newCount} new chapter${newCount === 1 ? '' : 's'}` : 'Feed is up to date') +
+          failSuffix
+      );
     } catch (e) {
       notify('Failed to reload feed: ' + e);
     } finally {

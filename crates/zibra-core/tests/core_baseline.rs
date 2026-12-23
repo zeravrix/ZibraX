@@ -333,6 +333,32 @@ fn test_feed_cache_persists_and_prunes_after_30_days() {
     assert_eq!(got[0].manga_id, "m-fresh");
     assert_eq!(got[0].chapter_title, "Chapter 10");
 
+    // Updating with a null upload_date clears the stale timestamp instead of freezing it.
+    store
+        .upsert_feed_cache(&[FeedCacheEntry {
+            manga_id: "m-fresh".to_string(),
+            source_id: "ASURASCANS".to_string(),
+            manga_title: "Fresh Series".to_string(),
+            cover_url: Some("https://img.test/fresh.jpg".to_string()),
+            manga_url: Some("https://site.test/fresh".to_string()),
+            chapter_id: "c-10".to_string(),
+            chapter_title: "Chapter 10".to_string(),
+            chapter_number: Some(10.0),
+            upload_date: None,
+            chapter_url: Some("https://site.test/fresh/10".to_string()),
+            cached_at: now_ms,
+        }])
+        .unwrap();
+    let cleared = store.list_feed_cache();
+    assert_eq!(cleared.len(), 1);
+    assert_eq!(cleared[0].upload_date, None);
+
+    // Unfavouriting cleans up feed_cache immediately.
+    let fav = Manga::new("m-fresh", "Fresh Series", "ASURASCANS");
+    assert!(store.toggle_favorite_result(&fav).unwrap());
+    store.remove_favorite("m-fresh").unwrap();
+    assert!(store.list_feed_cache().is_empty());
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -60,6 +60,49 @@ export function toChronologicalChapters(rawChapters) {
   return [...rawChapters].reverse();
 }
 
+/**
+ * Picks the newest chapter from any list (ordered or unordered):
+ * 1) Highest positive upload_date (tie-break by highest chapter number)
+ * 2) Highest numeric chapter number when no chapters have upload_date
+ * 3) Last element in chronological order as final fallback
+ */
+export function pickNewestChapter(rawChapters) {
+  if (!Array.isArray(rawChapters) || rawChapters.length === 0) return null;
+  if (rawChapters.length === 1) return rawChapters[0];
+
+  const hasAnyDate = rawChapters.some((ch) => Number(ch?.upload_date) > 0);
+  if (hasAnyDate) {
+    let best = rawChapters[0];
+    for (let i = 1; i < rawChapters.length; i++) {
+      const cand = rawChapters[i];
+      const bd = Number(best?.upload_date) > 0 ? Number(best.upload_date) : -1;
+      const cd = Number(cand?.upload_date) > 0 ? Number(cand.upload_date) : -1;
+      if (cd > bd) {
+        best = cand;
+      } else if (cd === bd) {
+        const bn = extractChapterNumber(best) ?? -Infinity;
+        const cn = extractChapterNumber(cand) ?? -Infinity;
+        if (cn > bn) best = cand;
+      }
+    }
+    return best;
+  }
+
+  let bestNum = null;
+  let best = null;
+  for (const ch of rawChapters) {
+    const n = extractChapterNumber(ch);
+    if (n !== null && (bestNum === null || n > bestNum)) {
+      bestNum = n;
+      best = ch;
+    }
+  }
+  if (best) return best;
+
+  const chrono = toChronologicalChapters(rawChapters);
+  return chrono[chrono.length - 1] || rawChapters[0];
+}
+
 export function clampZoom(value, min = 50, max = 250) {
   return Math.max(min, Math.min(max, Math.round(value)));
 }

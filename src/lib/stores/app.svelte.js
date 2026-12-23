@@ -1,5 +1,5 @@
 import { invoke, convertFileSrc } from '@tauri-apps/api/core';
-import { pushNavHistory, popNavHistory, toChronologicalChapters } from '../utils/readerNav.js';
+import { pushNavHistory, popNavHistory, toChronologicalChapters, pickNewestChapter } from '../utils/readerNav.js';
 import { resolveDisplayTheme, resolvePaletteAccent } from '../utils/theme.js';
 
 export { toChronologicalChapters };
@@ -227,6 +227,8 @@ export function applyTheme(settings) {
 
 // === FEED SYNC (shared by startup auto-reload and Feed manual Reload) ===
 
+export const FEED_CACHE_RETENTION_MS = 30 * 86_400_000;
+
 let inFlightFeedSync = null;
 let feedSyncActive = false;
 
@@ -287,15 +289,9 @@ function buildFeedCacheEntry(manga, chapter, nowMs) {
   };
 }
 
-function resolveChapterFeedDate(chapter, prevCachedItem, nowMs) {
-  if (Number(chapter?.upload_date) > 0) {
-    return chapter;
-  }
-  const prevDate = Number(prevCachedItem?.chapter?.upload_date) || 0;
-  if (prevCachedItem?.chapter?.id === chapter?.id && prevDate > 0) {
-    return { ...chapter, upload_date: prevDate };
-  }
-  return { ...chapter, upload_date: nowMs };
+function normalizeChapterUploadDate(chapter) {
+  const ts = Number(chapter?.upload_date);
+  return Number.isFinite(ts) && ts > 0 ? { ...chapter, upload_date: ts } : { ...chapter, upload_date: null };
 }
 
 async function mapConcurrent(items, limit, worker) {
@@ -329,11 +325,21 @@ export function syncFeed({ forceRefresh = true, notifyOnNew = false } = {}) {
       const favs = Array.isArray(favsRaw) ? favsRaw : [];
       const cachedItems = Array.isArray(cachedRaw) ? cachedRaw.map(cacheEntryToFeedItem) : [];
       if (favs.length === 0) {
-        return { cachedItems, liveItems: [], newCount: 0 };
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('zibra-feed-updated', {
+              detail: { items: [], newCount: 0, failedCount: 0 },
+            })
+          );
+        }
+        return { items: [], newCount: 0, failedCount: 0 };
       }
 
       const existingByManga = new Map(cachedItems.map((item) => [item.manga.id, item]));
       const nowMs = Date.now();
+      const cutoffMs = nowMs - FEED_CACHE_RETENTION_MS;
+      let failedCount = 0;
+
       const liveItems = await mapConcurrent(favs, 4, async (m) => {
         try {
           const res = await invoke('get_chapters', {
@@ -343,32 +349,54 @@ export function syncFeed({ forceRefresh = true, notifyOnNew = false } = {}) {
           });
           const chs = Array.isArray(res) ? res : (res?.chapters || []);
           if (chs && chs.length > 0) {
-            const chrono = toChronologicalChapters(chs);
-            const newestRaw = chrono[chrono.length - 1] || chs[0];
-            const newest = resolveChapterFeedDate(newestRaw, existingByManga.get(m.id), nowMs);
+            const picked = pickNewestChapter(chs);
+            if (!picked) return null;
+            const newest = normalizeChapterUploadDate(picked);
             return { manga: m, chapter: newest, chapters: chs, cachedAt: nowMs };
           }
-        } catch (_) {}
+        } catch (e) {
+          failedCount += 1;
+          console.warn('Feed sync failed for', m.source_id, m.title, e);
+        }
         return null;
       });
 
+      // Only persist and count chapters inside the 30-day Feed window so toast
+      // counts strictly match what SQLite keeps and the UI displays.
+      const freshItems = liveItems.filter((item) => {
+        const effectiveTs = Number(item.chapter?.upload_date) > 0 ? Number(item.chapter.upload_date) : nowMs;
+        return effectiveTs >= cutoffMs;
+      });
+
       let newCount = 0;
-      for (const item of liveItems) {
+      for (const item of freshItems) {
         const prev = existingByManga.get(item.manga.id);
         if (!prev || prev.chapter?.id !== item.chapter?.id) {
           newCount += 1;
         }
       }
 
-      if (liveItems.length > 0) {
-        const entries = liveItems.map((item) => buildFeedCacheEntry(item.manga, item.chapter, nowMs));
-        await invoke('save_feed_cache', { entries }).catch(() => {});
+      if (freshItems.length > 0) {
+        const entries = freshItems.map((item) => buildFeedCacheEntry(item.manga, item.chapter, nowMs));
+        await invoke('save_feed_cache', { entries }).catch((e) => {
+          console.warn('save_feed_cache failed:', e);
+        });
       }
+
+      const persistedRaw = await invoke('get_cached_feed').catch(() => null);
+      const liveByManga = new Map(freshItems.map((item) => [item.manga.id, item]));
+      const items = Array.isArray(persistedRaw)
+        ? persistedRaw.map((entry) => {
+            const base = cacheEntryToFeedItem(entry);
+            const live = liveByManga.get(base.manga.id);
+            return live ? { ...base, chapters: live.chapters } : base;
+          })
+        : mergeFeedItems(cachedItems, freshItems);
 
       if (typeof window !== 'undefined') {
         window.dispatchEvent(
           new CustomEvent('zibra-feed-updated', {
-            detail: { cachedItems, liveItems, newCount },
+            detail: { items, newCount, failedCount },
           })
         );
       }
@@ -377,7 +405,7 @@ export function syncFeed({ forceRefresh = true, notifyOnNew = false } = {}) {
         notify(`${newCount} new chapter${newCount === 1 ? '' : 's'} in Feed`);
       }
 
-      return { cachedItems, liveItems, newCount };
+      return { items, newCount, failedCount };
     } finally {
       feedSyncActive = false;
       inFlightFeedSync = null;
