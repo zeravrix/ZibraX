@@ -58,9 +58,13 @@
   let failedIcons = new Set();
   const languages = ['ALL', 'en', 'ar', 'es', 'fr', 'id', 'ru', 'ja', 'ko', 'pt', 'tr', 'vi', 'de', 'it'];
 
-  $: pinnedSourceIds = Array.isArray(appState.settings?.pinned_source_ids)
-    ? appState.settings.pinned_source_ids
-    : [];
+  let pendingPinOps = 0;
+
+  function syncPinnedFromState() {
+    pinnedSourceIds = Array.isArray(appState.settings?.pinned_source_ids)
+      ? [...appState.settings.pinned_source_ids]
+      : [];
+  }
 
   function markIconFailed(sourceId) {
     if (!failedIcons.has(sourceId)) {
@@ -72,9 +76,20 @@
   async function togglePin(sourceId, e) {
     if (e) e.stopPropagation();
     const wasPinned = pinnedSourceIds.includes(sourceId);
-    const updated = await toggleSourcePin(sourceId);
-    if (updated !== null) {
-      notify(wasPinned ? 'Unpinned source' : 'Pinned source to Explore');
+    pinnedSourceIds = wasPinned
+      ? pinnedSourceIds.filter(id => id !== sourceId)
+      : [...pinnedSourceIds, sourceId];
+    pendingPinOps += 1;
+    try {
+      const updated = await toggleSourcePin(sourceId);
+      if (updated !== null) {
+        if (pendingPinOps === 1) pinnedSourceIds = [...updated];
+        notify(wasPinned ? 'Unpinned source' : 'Pinned source to Explore');
+      } else if (pendingPinOps === 1) {
+        syncPinnedFromState();
+      }
+    } finally {
+      pendingPinOps -= 1;
     }
   }
 
@@ -415,6 +430,7 @@
     if (!appState.settings) {
       await loadSettings();
     }
+    syncPinnedFromState();
     await loadFavorites();
     await loadSources();
 
