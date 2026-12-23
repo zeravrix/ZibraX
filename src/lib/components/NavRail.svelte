@@ -41,9 +41,7 @@
           <div class="icon-wrap">
             <svelte:component this={item.icon} size={20} strokeWidth={1.8} />
           </div>
-          {#if appState.railExpanded}
-            <span class="label">{item.label}</span>
-          {/if}
+          <span class="label" aria-hidden={!appState.railExpanded}>{item.label}</span>
         </button>
       {/each}
     </div>
@@ -62,9 +60,7 @@
           <div class="icon-wrap">
             <svelte:component this={item.icon} size={20} strokeWidth={1.8} />
           </div>
-          {#if appState.railExpanded}
-            <span class="label">{item.label}</span>
-          {/if}
+          <span class="label" aria-hidden={!appState.railExpanded}>{item.label}</span>
         </button>
       {/each}
     </div>
@@ -80,9 +76,7 @@
       <div class="icon-wrap">
         <Settings size={20} strokeWidth={1.8} />
       </div>
-      {#if appState.railExpanded}
-        <span class="label">Settings</span>
-      {/if}
+      <span class="label" aria-hidden={!appState.railExpanded}>Settings</span>
     </button>
   </div>
 </nav>
@@ -97,7 +91,6 @@
     flex-direction: column;
     justify-content: space-between;
     padding: var(--z-space-3) var(--z-space-2);
-    contain: paint;
     z-index: 50;
     flex-shrink: 0;
     user-select: none;
@@ -173,6 +166,7 @@
     cursor: pointer;
     text-align: left;
     box-sizing: border-box;
+    overflow: hidden;
   }
 
   .rail-item:hover {
@@ -210,6 +204,16 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    opacity: 0;
+    transform: translateX(-4px);
+    transition: opacity var(--z-duration-fast) var(--z-ease-out),
+                transform var(--z-duration-fast) var(--z-ease-out);
+    pointer-events: none;
+  }
+
+  .nav-rail.expanded .label {
+    opacity: 1;
+    transform: translateX(0);
   }
 
   .rail-bottom {

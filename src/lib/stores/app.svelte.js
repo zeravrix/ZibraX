@@ -1,5 +1,6 @@
 import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { pushNavHistory, popNavHistory, toChronologicalChapters } from '../utils/readerNav.js';
+import { resolveDisplayTheme, resolvePaletteAccent } from '../utils/theme.js';
 
 export { toChronologicalChapters };
 
@@ -168,49 +169,21 @@ export function toggleSourcePin(sourceId) {
   return op;
 }
 
-const PALETTE_THEMES = {
-  totoro: { accent: '#4285f4', darkBg: '#23212c', darkSurface: '#2b2837', darkRaised: '#343042', lightBg: '#f9f9ff', lightSurface: '#ffffff', lightRaised: '#ededf4' },
-  monet: { accent: '#38bdf8', darkBg: '#0d1219', darkSurface: '#161c24', darkRaised: '#1f2833', lightBg: '#f8faff', lightSurface: '#ffffff', lightRaised: '#eceff5' },
-  expressive: { accent: '#c084fc', darkBg: '#140f19', darkSurface: '#1e1724', darkRaised: '#2a2033', lightBg: '#fcf7ff', lightSurface: '#ffffff', lightRaised: '#f1ebf5' },
-  miku: { accent: '#06b6d4', darkBg: '#0b1213', darkSurface: '#141c1d', darkRaised: '#1d282a', lightBg: '#f5fafa', lightSurface: '#ffffff', lightRaised: '#eaefee' },
-  asuka: { accent: '#f87171', darkBg: '#160e0d', darkSurface: '#221715', darkRaised: '#2f201e', lightBg: '#fff8f6', lightSurface: '#ffffff', lightRaised: '#fceae7' },
-  mion: { accent: '#34d399', darkBg: '#0d140c', darkSurface: '#172016', darkRaised: '#212d20', lightBg: '#f7fbf1', lightSurface: '#ffffff', lightRaised: '#ecefe6' },
-  rikka: { accent: '#a78bfa', darkBg: '#120e18', darkSurface: '#1c1724', darkRaised: '#272133', lightBg: '#fef7ff', lightSurface: '#ffffff', lightRaised: '#f2ecf4' },
-  sakura: { accent: '#fb7185', darkBg: '#160e12', darkSurface: '#22161b', darkRaised: '#2f2027', lightBg: '#fff8f8', lightSurface: '#ffffff', lightRaised: '#faeaed' },
-  mamimi: { accent: '#afc6ff', darkBg: '#0e1118', darkSurface: '#161b26', darkRaised: '#212838', lightBg: '#faf8ff', lightSurface: '#ffffff', lightRaised: '#eeedf4' },
-  kanade: { accent: '#cbd5e1', darkBg: '#101012', darkSurface: '#1b1b1e', darkRaised: '#26262b', lightBg: '#fcf8f9', lightSurface: '#ffffff', lightRaised: '#ebe7e8' },
-  itsuka: { accent: '#f97316', darkBg: '#16100a', darkSurface: '#231a12', darkRaised: '#31241a', lightBg: '#fff8f5', lightSurface: '#ffffff', lightRaised: '#fdeae1' },
-  amoledvoid: { accent: '#3b82f6', darkBg: '#000000', darkSurface: '#0d0d0d', darkRaised: '#17171a', lightBg: '#f9f9ff', lightSurface: '#ffffff', lightRaised: '#ededf4' },
-  highcontrast: { accent: '#ffffff', darkBg: '#050505', darkSurface: '#141414', darkRaised: '#222222', lightBg: '#ffffff', lightSurface: '#ffffff', lightRaised: '#f0f0f0' },
-  blue: { accent: '#4285f4', darkBg: '#23212c', darkSurface: '#2b2837', darkRaised: '#343042', lightBg: '#f8fafc', lightSurface: '#ffffff', lightRaised: '#f1f5f9' },
-  purple: { accent: '#a855f7', darkBg: '#140f19', darkSurface: '#1e1724', darkRaised: '#2a2033', lightBg: '#fcf7ff', lightSurface: '#ffffff', lightRaised: '#f1ebf5' },
-  teal: { accent: '#14b8a6', darkBg: '#0b1213', darkSurface: '#141c1d', darkRaised: '#1d282a', lightBg: '#f5fafa', lightSurface: '#ffffff', lightRaised: '#eaefee' },
-  green: { accent: '#22c55e', darkBg: '#0d140c', darkSurface: '#172016', darkRaised: '#212d20', lightBg: '#f7fbf1', lightSurface: '#ffffff', lightRaised: '#ecefe6' },
-  red: { accent: '#ef4444', darkBg: '#160e0d', darkSurface: '#221715', darkRaised: '#2f201e', lightBg: '#fff8f6', lightSurface: '#ffffff', lightRaised: '#fceae7' },
-  orange: { accent: '#f97316', darkBg: '#16100a', darkSurface: '#231a12', darkRaised: '#31241a', lightBg: '#fff8f5', lightSurface: '#ffffff', lightRaised: '#fdeae1' },
-  pink: { accent: '#ec4899', darkBg: '#160e12', darkSurface: '#22161b', darkRaised: '#2f2027', lightBg: '#fff8f8', lightSurface: '#ffffff', lightRaised: '#faeaed' },
-  yellow: { accent: '#eab308', darkBg: '#16140a', darkSurface: '#221f11', darkRaised: '#2f2a18', lightBg: '#fffdf5', lightSurface: '#ffffff', lightRaised: '#f7f3e3' },
-};
-
 let systemThemeListenerRegistered = false;
 
 export function applyTheme(settings) {
   if (!settings) return;
   const root = document.documentElement;
-  let theme = settings.is_amoled
-    ? 'amoled'
-    : (settings.theme?.toLowerCase() || settings.app_theme?.toLowerCase() || 'dark');
+  const rawTheme = String(settings.theme || 'dark').toLowerCase();
+  const prefersDark = typeof window !== 'undefined'
+    && Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches);
+  const theme = resolveDisplayTheme(settings, prefersDark);
 
-  if (theme === 'auto') {
-    const prefersDark = typeof window !== 'undefined'
-      && window.matchMedia?.('(prefers-color-scheme: dark)').matches;
-    theme = prefersDark ? 'dark' : 'light';
-    if (typeof window !== 'undefined' && window.matchMedia && !systemThemeListenerRegistered) {
-      systemThemeListenerRegistered = true;
-      window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-        if (appState.settings) applyTheme(appState.settings);
-      });
-    }
+  if (rawTheme === 'auto' && typeof window !== 'undefined' && window.matchMedia && !systemThemeListenerRegistered) {
+    systemThemeListenerRegistered = true;
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+      if (appState.settings) applyTheme(appState.settings);
+    });
   }
 
   root.setAttribute('data-theme', theme);
@@ -218,10 +191,7 @@ export function applyTheme(settings) {
   const motion = rawMotion === 'full' ? 'smooth' : rawMotion;
   root.setAttribute('data-motion', motion);
 
-  const themeKey = String(settings.color_theme || 'totoro').toLowerCase();
-  const pal = PALETTE_THEMES[themeKey] || PALETTE_THEMES.totoro;
-  const hex = themeKey === 'highcontrast' && theme === 'light' ? '#111111' : pal.accent;
-  const accentFg = themeKey === 'highcontrast' && theme !== 'light' ? '#09090b' : '#ffffff';
+  const { key: themeKey, pal, hex, fg: accentFg } = resolvePaletteAccent(settings.color_theme, theme);
   root.setAttribute('data-accent', themeKey);
   root.style.setProperty('--z-accent', hex);
   root.style.setProperty('--z-accent-fg', accentFg);

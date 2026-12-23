@@ -19,6 +19,7 @@ pub const DEFAULT_PLATFORM: &str = "\"Windows\"";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AppTheme {
     Dark,
+    Amoled,
     Light,
     Auto,
 }
@@ -127,7 +128,6 @@ fn default_auto_bg() -> bool {
 pub struct AppSettings {
     pub theme: AppTheme,
     pub color_theme: ColorTheme,
-    pub is_amoled: bool,
     pub language: AppLanguage,
     pub reader_mode: ReaderModePreference,
     pub reading_direction: String,
@@ -172,7 +172,6 @@ impl Default for AppSettings {
         Self {
             theme: AppTheme::Dark,
             color_theme: ColorTheme::Totoro,
-            is_amoled: false,
             language: AppLanguage::English,
             reader_mode: ReaderModePreference::Vertical,
             reading_direction: "LTR".to_string(),
@@ -231,8 +230,17 @@ impl AppSettingsStore {
 
     fn read_or_default_locked(&self) -> AppSettings {
         if let Ok(text) = fs::read_to_string(&self.file_path) {
-            if let Ok(parsed) = serde_json::from_str::<AppSettings>(&text) {
-                return parsed;
+            if let Ok(raw) = serde_json::from_str::<serde_json::Value>(&text) {
+                let was_amoled = raw
+                    .get("is_amoled")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if let Ok(mut parsed) = serde_json::from_value::<AppSettings>(raw) {
+                    if was_amoled && parsed.theme != AppTheme::Amoled {
+                        parsed.theme = AppTheme::Amoled;
+                    }
+                    return parsed;
+                }
             }
         }
         let default = AppSettings::default();

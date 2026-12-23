@@ -43,8 +43,25 @@ fn test_app_settings_serde_roundtrip() {
 
     assert_eq!(settings.theme, deserialized.theme);
     assert_eq!(settings.color_theme, deserialized.color_theme);
-    assert_eq!(settings.is_amoled, deserialized.is_amoled);
     assert_eq!(settings.language, deserialized.language);
+
+    // Legacy `is_amoled: true` JSON migrates to unified `AppTheme::Amoled`
+    let dir = std::env::temp_dir().join(format!(
+        "zibra_core_amoled_migrate_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("zibra_settings.json"),
+        r#"{"theme":"Dark","is_amoled":true}"#,
+    )
+    .unwrap();
+    let loaded = zibra_core::AppSettingsStore::new(&dir).load();
+    assert_eq!(loaded.theme, zibra_core::AppTheme::Amoled);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

@@ -35,7 +35,7 @@
 
   /* Primary Accent Defaults (Zibrax Blue) */
   --z-accent: #4285f4;
-  --z-accent-fg: #ffffff;
+  --z-accent-fg: #09090b;
   --z-accent-muted: rgba(66, 133, 244, 0.16);
   --z-accent-glow: rgba(66, 133, 244, 0.35);
 
@@ -97,16 +97,6 @@
   --z-reader-bg: #ffffff;
 }
 
-/* Material 13 Accent Colors */
-[data-accent="blue"] { --z-accent: #4285f4; --z-accent-muted: rgba(66, 133, 244, 0.18); --z-accent-glow: rgba(66, 133, 244, 0.35); }
-[data-accent="purple"] { --z-accent: #a855f7; --z-accent-muted: rgba(168, 85, 247, 0.18); --z-accent-glow: rgba(168, 85, 247, 0.35); }
-[data-accent="teal"] { --z-accent: #14b8a6; --z-accent-muted: rgba(20, 184, 166, 0.18); --z-accent-glow: rgba(20, 184, 166, 0.35); }
-[data-accent="green"] { --z-accent: #22c55e; --z-accent-muted: rgba(34, 197, 94, 0.18); --z-accent-glow: rgba(34, 197, 94, 0.35); }
-[data-accent="red"] { --z-accent: #ef4444; --z-accent-muted: rgba(239, 68, 68, 0.18); --z-accent-glow: rgba(239, 68, 68, 0.35); }
-[data-accent="orange"] { --z-accent: #f97316; --z-accent-muted: rgba(249, 115, 22, 0.18); --z-accent-glow: rgba(249, 115, 22, 0.35); }
-[data-accent="pink"] { --z-accent: #ec4899; --z-accent-muted: rgba(236, 72, 153, 0.18); --z-accent-glow: rgba(236, 72, 153, 0.35); }
-[data-accent="yellow"] { --z-accent: #eab308; --z-accent-muted: rgba(234, 179, 8, 0.18); --z-accent-glow: rgba(234, 179, 8, 0.35); }
-
 /* === GLOBAL BASE RESETS === */
 
 *, *::before, *::after {
@@ -121,7 +111,6 @@ html, body {
   height: 100%;
   overflow: hidden;
   background-color: var(--z-bg);
-  background-image: radial-gradient(circle at 20% 0%, var(--z-accent-muted) 0%, transparent 45%);
   color: var(--z-text);
   font-family: var(--z-font-sans);
   font-size: var(--z-text-base);
