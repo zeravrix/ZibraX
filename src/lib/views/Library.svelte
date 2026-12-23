@@ -5,9 +5,20 @@
   import CoverGrid from '../components/CoverGrid.svelte';
   import SearchBar from '../components/SearchBar.svelte';
   import EmptyState from '../components/EmptyState.svelte';
-  import { appState, notify, openReader, navigate, mediaUrl, plainSnapshot, toChronologicalChapters } from '../stores/app.svelte.js';
+  import {
+    appState,
+    notify,
+    openReader,
+    navigate,
+    mediaUrl,
+    plainSnapshot,
+    cacheEntryToFeedItem,
+    mergeFeedItems,
+    syncFeed,
+    isFeedSyncing,
+  } from '../stores/app.svelte.js';
   import { groupFeedItemsByDate, groupHistoryByDate, computeMangaProgressRatio } from '../utils/readerNav.js';
-  import { Heart, History, Trash2, Rss, Download, BookOpen, X, ChevronDown, ChevronRight } from 'lucide-svelte';
+  import { Heart, History, Trash2, Rss, Download, BookOpen, X, ChevronDown, ChevronRight, RefreshCw } from 'lucide-svelte';
 
   export let mode = 'history'; // 'history' | 'favorites' | 'feed' | 'downloads'
 
@@ -60,59 +71,6 @@
     }
   }
 
-  function cacheEntryToFeedItem(entry) {
-    return {
-      manga: {
-        id: entry.manga_id,
-        source_id: entry.source_id,
-        title: entry.manga_title,
-        cover_url: entry.cover_url || null,
-        url: entry.manga_url || entry.manga_id,
-        genres: [],
-        description: '',
-        is_manhwa: true,
-      },
-      chapter: {
-        id: entry.chapter_id,
-        manga_id: entry.manga_id,
-        source_id: entry.source_id,
-        title: entry.chapter_title,
-        number: entry.chapter_number ?? null,
-        upload_date: entry.upload_date ?? null,
-        url: entry.chapter_url || entry.chapter_id,
-      },
-      chapters: null,
-      cachedAt: entry.cached_at || 0,
-    };
-  }
-
-  function buildFeedCacheEntry(manga, chapter, nowMs) {
-    return {
-      manga_id: manga.id,
-      source_id: manga.source_id,
-      manga_title: manga.title,
-      cover_url: manga.cover_url || null,
-      manga_url: manga.url || null,
-      chapter_id: chapter.id,
-      chapter_title: chapter.title,
-      chapter_number: chapter.number ?? null,
-      upload_date: chapter.upload_date ?? null,
-      chapter_url: chapter.url || null,
-      cached_at: nowMs,
-    };
-  }
-
-  function mergeFeedItems(cachedItems, liveItems) {
-    const byManga = new Map();
-    for (const item of cachedItems) {
-      if (item?.manga?.id) byManga.set(item.manga.id, item);
-    }
-    for (const item of liveItems) {
-      if (item?.manga?.id) byManga.set(item.manga.id, item);
-    }
-    return Array.from(byManga.values());
-  }
-
   async function loadCachedFeed() {
     try {
       const cached = await invoke('get_cached_feed');
@@ -122,57 +80,41 @@
     }
   }
 
-  function resolveChapterFeedDate(chapter, prevCachedItem, nowMs) {
-    if (Number(chapter?.upload_date) > 0) {
-      return chapter;
-    }
-    const prevDate = Number(prevCachedItem?.chapter?.upload_date) || 0;
-    if (prevCachedItem?.chapter?.id === chapter?.id && prevDate > 0) {
-      return { ...chapter, upload_date: prevDate };
-    }
-    return { ...chapter, upload_date: nowMs };
+  function handleFeedUpdatedEvent(e) {
+    if (mode !== 'feed') return;
+    const { cachedItems = [], liveItems = [] } = e?.detail || {};
+    feedItems = mergeFeedItems(cachedItems, liveItems);
+    loading = false;
   }
 
-  async function fetchLiveFeedItems(favs, existingByManga) {
-    const nowMs = Date.now();
-    return mapConcurrent(favs, 6, async (m) => {
-      try {
-        const res = await invoke('get_chapters', { sourceId: m.source_id, manga: plainSnapshot(m) });
-        const chs = Array.isArray(res) ? res : (res?.chapters || []);
-        if (chs && chs.length > 0) {
-          const chrono = toChronologicalChapters(chs);
-          const newestRaw = chrono[chrono.length - 1] || chs[0];
-          const newest = resolveChapterFeedDate(newestRaw, existingByManga.get(m.id), nowMs);
-          return { manga: m, chapter: newest, chapters: chs, cachedAt: nowMs };
-        }
-      } catch (_) {}
-      return null;
-    });
+  function handleFeedSyncEvent(e) {
+    if (mode !== 'feed') return;
+    feedRefreshing = Boolean(e?.detail?.syncing);
   }
 
-  async function persistFeedCache(liveItems) {
-    if (!liveItems || liveItems.length === 0) return;
-    const nowMs = Date.now();
-    const entries = liveItems.map(item => buildFeedCacheEntry(item.manga, item.chapter, nowMs));
+  async function handleReloadFeed() {
+    if (feedRefreshing) return;
+    feedRefreshing = true;
     try {
-      await invoke('save_feed_cache', { entries });
-    } catch (_) {}
+      const res = await syncFeed({ forceRefresh: true, notifyOnNew: false });
+      const newCount = res?.newCount || 0;
+      notify(newCount > 0 ? `Found ${newCount} new chapter${newCount === 1 ? '' : 's'}` : 'Feed is up to date');
+    } catch (e) {
+      notify('Failed to reload feed: ' + e);
+    } finally {
+      feedRefreshing = isFeedSyncing();
+    }
   }
 
-  async function loadFeed(favs) {
+  async function loadFeed() {
     const cached = await loadCachedFeed();
-    const existingByManga = new Map(cached.map(item => [item.manga.id, item]));
     if (cached.length > 0) {
       feedItems = cached;
       loading = false;
     }
-    feedRefreshing = true;
-    try {
-      const liveItems = await fetchLiveFeedItems(favs, existingByManga);
-      feedItems = mergeFeedItems(cached, liveItems);
-      await persistFeedCache(liveItems);
-    } finally {
-      feedRefreshing = false;
+    feedRefreshing = isFeedSyncing();
+    if (!feedRefreshing && cached.length === 0) {
+      await syncFeed({ forceRefresh: true, notifyOnNew: false });
     }
   }
 
@@ -223,7 +165,7 @@
         mangas = favs;
       } else if (mode === 'feed') {
         mangas = favs;
-        await loadFeed(favs);
+        await loadFeed();
       } else if (mode === 'downloads') {
         await refreshDownloadsOnly();
       } else {
@@ -380,6 +322,10 @@
   });
 
   onMount(async () => {
+    if (mode === 'feed') {
+      window.addEventListener('zibra-feed-updated', handleFeedUpdatedEvent);
+      window.addEventListener('zibra-feed-sync', handleFeedSyncEvent);
+    }
     loadLibraryData();
     if (mode === 'downloads') {
       unlistenDownloads = await listen('downloads-updated', () => {
@@ -390,6 +336,10 @@
 
   onDestroy(() => {
     unlistenDownloads?.();
+    if (mode === 'feed') {
+      window.removeEventListener('zibra-feed-updated', handleFeedUpdatedEvent);
+      window.removeEventListener('zibra-feed-sync', handleFeedSyncEvent);
+    }
   });
 
   $: filteredFeedItems = feedItems.filter(item => {
@@ -495,6 +445,19 @@
     </div>
 
     <div class="header-right">
+      {#if mode === 'feed'}
+        <button
+          type="button"
+          class="feed-reload-btn"
+          disabled={feedRefreshing}
+          on:click={handleReloadFeed}
+          title="Check favourites for new chapters"
+          aria-label="Reload feed"
+        >
+          <RefreshCw size={15} class={feedRefreshing ? 'feed-spin' : ''} />
+          <span>{feedRefreshing ? 'Reloading...' : 'Reload'}</span>
+        </button>
+      {/if}
       <SearchBar bind:value={searchQuery} placeholder="Filter your shelf..." />
     </div>
   </header>
@@ -765,10 +728,51 @@
 
   .header-right {
     flex: 1;
-    max-width: 360px;
+    max-width: 480px;
     min-width: 180px;
     display: flex;
+    align-items: center;
     justify-content: flex-end;
+    gap: var(--z-space-2);
+  }
+
+  .feed-reload-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 38px;
+    padding: 0 14px;
+    border-radius: var(--z-radius-full);
+    background: var(--z-surface);
+    border: 1px solid var(--z-border);
+    color: var(--z-text-muted);
+    font-size: var(--z-text-xs);
+    font-weight: 600;
+    cursor: pointer;
+    flex-shrink: 0;
+    white-space: nowrap;
+    transition: color var(--z-duration-fast) var(--z-ease-out),
+                border-color var(--z-duration-fast) var(--z-ease-out),
+                background var(--z-duration-fast) var(--z-ease-out);
+  }
+
+  .feed-reload-btn:hover:not(:disabled) {
+    color: var(--z-text);
+    border-color: var(--z-accent);
+    background: var(--z-surface-raised);
+  }
+
+  .feed-reload-btn:disabled {
+    opacity: 0.7;
+    cursor: wait;
+  }
+
+  :global(.feed-spin) {
+    animation: feed-spin 0.8s linear infinite;
+  }
+
+  @keyframes feed-spin {
+    to { transform: rotate(360deg); }
   }
 
   @media (max-width: 680px) {

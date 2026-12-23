@@ -224,3 +224,168 @@ export function applyTheme(settings) {
     root.style.setProperty('--z-reader-bg', pal.darkBg);
   }
 }
+
+// === FEED SYNC (shared by startup auto-reload and Feed manual Reload) ===
+
+let inFlightFeedSync = null;
+let feedSyncActive = false;
+
+export function isFeedSyncing() {
+  return feedSyncActive;
+}
+
+export function cacheEntryToFeedItem(entry) {
+  return {
+    manga: {
+      id: entry.manga_id,
+      source_id: entry.source_id,
+      title: entry.manga_title,
+      cover_url: entry.cover_url || null,
+      url: entry.manga_url || entry.manga_id,
+      genres: [],
+      description: '',
+      is_manhwa: true,
+    },
+    chapter: {
+      id: entry.chapter_id,
+      manga_id: entry.manga_id,
+      source_id: entry.source_id,
+      title: entry.chapter_title,
+      number: entry.chapter_number ?? null,
+      upload_date: entry.upload_date ?? null,
+      url: entry.chapter_url || entry.chapter_id,
+    },
+    chapters: null,
+    cachedAt: entry.cached_at || 0,
+  };
+}
+
+export function mergeFeedItems(cachedItems, liveItems) {
+  const byManga = new Map();
+  for (const item of cachedItems || []) {
+    if (item?.manga?.id) byManga.set(item.manga.id, item);
+  }
+  for (const item of liveItems || []) {
+    if (item?.manga?.id) byManga.set(item.manga.id, item);
+  }
+  return Array.from(byManga.values());
+}
+
+function buildFeedCacheEntry(manga, chapter, nowMs) {
+  return {
+    manga_id: manga.id,
+    source_id: manga.source_id,
+    manga_title: manga.title,
+    cover_url: manga.cover_url || null,
+    manga_url: manga.url || null,
+    chapter_id: chapter.id,
+    chapter_title: chapter.title,
+    chapter_number: chapter.number ?? null,
+    upload_date: chapter.upload_date ?? null,
+    chapter_url: chapter.url || null,
+    cached_at: nowMs,
+  };
+}
+
+function resolveChapterFeedDate(chapter, prevCachedItem, nowMs) {
+  if (Number(chapter?.upload_date) > 0) {
+    return chapter;
+  }
+  const prevDate = Number(prevCachedItem?.chapter?.upload_date) || 0;
+  if (prevCachedItem?.chapter?.id === chapter?.id && prevDate > 0) {
+    return { ...chapter, upload_date: prevDate };
+  }
+  return { ...chapter, upload_date: nowMs };
+}
+
+async function mapConcurrent(items, limit, worker) {
+  const out = [];
+  let cursor = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      const res = await worker(items[idx]);
+      if (res) out.push(res);
+    }
+  });
+  await Promise.all(runners);
+  return out;
+}
+
+export function syncFeed({ forceRefresh = true, notifyOnNew = false } = {}) {
+  if (inFlightFeedSync) return inFlightFeedSync;
+
+  feedSyncActive = true;
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('zibra-feed-sync', { detail: { syncing: true } }));
+  }
+
+  inFlightFeedSync = (async () => {
+    try {
+      const [favsRaw, cachedRaw] = await Promise.all([
+        invoke('get_favorites').catch(() => []),
+        invoke('get_cached_feed').catch(() => []),
+      ]);
+      const favs = Array.isArray(favsRaw) ? favsRaw : [];
+      const cachedItems = Array.isArray(cachedRaw) ? cachedRaw.map(cacheEntryToFeedItem) : [];
+      if (favs.length === 0) {
+        return { cachedItems, liveItems: [], newCount: 0 };
+      }
+
+      const existingByManga = new Map(cachedItems.map((item) => [item.manga.id, item]));
+      const nowMs = Date.now();
+      const liveItems = await mapConcurrent(favs, 4, async (m) => {
+        try {
+          const res = await invoke('get_chapters', {
+            sourceId: m.source_id,
+            manga: plainSnapshot(m),
+            forceRefresh,
+          });
+          const chs = Array.isArray(res) ? res : (res?.chapters || []);
+          if (chs && chs.length > 0) {
+            const chrono = toChronologicalChapters(chs);
+            const newestRaw = chrono[chrono.length - 1] || chs[0];
+            const newest = resolveChapterFeedDate(newestRaw, existingByManga.get(m.id), nowMs);
+            return { manga: m, chapter: newest, chapters: chs, cachedAt: nowMs };
+          }
+        } catch (_) {}
+        return null;
+      });
+
+      let newCount = 0;
+      for (const item of liveItems) {
+        const prev = existingByManga.get(item.manga.id);
+        if (!prev || prev.chapter?.id !== item.chapter?.id) {
+          newCount += 1;
+        }
+      }
+
+      if (liveItems.length > 0) {
+        const entries = liveItems.map((item) => buildFeedCacheEntry(item.manga, item.chapter, nowMs));
+        await invoke('save_feed_cache', { entries }).catch(() => {});
+      }
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('zibra-feed-updated', {
+            detail: { cachedItems, liveItems, newCount },
+          })
+        );
+      }
+
+      if (notifyOnNew && newCount > 0) {
+        notify(`${newCount} new chapter${newCount === 1 ? '' : 's'} in Feed`);
+      }
+
+      return { cachedItems, liveItems, newCount };
+    } finally {
+      feedSyncActive = false;
+      inFlightFeedSync = null;
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('zibra-feed-sync', { detail: { syncing: false } }));
+      }
+    }
+  })();
+
+  return inFlightFeedSync;
+}

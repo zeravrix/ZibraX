@@ -152,8 +152,8 @@
   .rail-item {
     display: flex;
     align-items: center;
-    gap: var(--z-space-3);
-    padding: 0 var(--z-space-2);
+    gap: 0;
+    padding: 0;
     border-radius: var(--z-radius-md);
     color: var(--z-text-muted);
     transition: background var(--z-duration-fast) var(--z-ease-out),
@@ -167,6 +167,10 @@
     text-align: left;
     box-sizing: border-box;
     overflow: hidden;
+  }
+
+  .nav-rail.expanded .rail-item {
+    padding-right: var(--z-space-3);
   }
 
   .rail-item:hover {
@@ -192,7 +196,8 @@
   }
 
   .icon-wrap {
-    width: 34px;
+    width: 51px;
+    height: 100%;
     display: flex;
     align-items: center;
     justify-content: center;

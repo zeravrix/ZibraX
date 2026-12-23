@@ -404,6 +404,7 @@ pub async fn get_chapters(
     source_id: String,
     manga: Manga,
     request_id: Option<String>,
+    force_refresh: Option<bool>,
 ) -> Result<ChapterListDto, String> {
     use tauri::Emitter;
     let settings = state.settings_store.load();
@@ -420,40 +421,43 @@ pub async fn get_chapters(
     let pinned: HashSet<String> = settings.pinned_source_ids.iter().cloned().collect();
     let budget = settings.cache_budget_bytes();
     let now = now_ms();
+    let bypass_cache = force_refresh.unwrap_or(false);
 
-    if let Some((cached, fetched_at)) = state.library.get_cached_chapters(&manga.id, now) {
-        if now.saturating_sub(fetched_at) >= CACHE_REVALIDATE_AFTER_MS {
-            let lib = state.library.clone();
-            let manga_bg = manga.clone();
-            let sid = source_id.clone();
-            let cached_cmp = cached.clone();
-            let app_bg = app.clone();
-            tokio::spawn(async move {
-                if let Ok(batch) = src.chapters_streamed(&manga_bg, &|_| {}).await {
-                    if !batch.chapters.is_empty() && !batch.incomplete {
-                        let changed = chapter_lists_differ(&cached_cmp, &batch.chapters);
-                        let lvl = lib.resolve_manga_cache_level(&manga_bg.id, &sid, &pinned);
-                        lib.put_cached_chapters(&manga_bg.id, &sid, &batch.chapters, lvl, now_ms());
-                        lib.update_cached_chapter_count(&manga_bg.id, batch.chapters.len() as u32);
-                        lib.enforce_cache_budget(budget);
-                        if changed {
-                            let _ = app_bg.emit(
-                                "chapters-updated",
-                                serde_json::json!({
-                                    "manga_id": manga_bg.id,
-                                    "chapters": batch.chapters,
-                                    "incomplete": batch.incomplete,
-                                }),
-                            );
+    if !bypass_cache {
+        if let Some((cached, fetched_at)) = state.library.get_cached_chapters(&manga.id, now) {
+            if now.saturating_sub(fetched_at) >= CACHE_REVALIDATE_AFTER_MS {
+                let lib = state.library.clone();
+                let manga_bg = manga.clone();
+                let sid = source_id.clone();
+                let cached_cmp = cached.clone();
+                let app_bg = app.clone();
+                tokio::spawn(async move {
+                    if let Ok(batch) = src.chapters_streamed(&manga_bg, &|_| {}).await {
+                        if !batch.chapters.is_empty() && !batch.incomplete {
+                            let changed = chapter_lists_differ(&cached_cmp, &batch.chapters);
+                            let lvl = lib.resolve_manga_cache_level(&manga_bg.id, &sid, &pinned);
+                            lib.put_cached_chapters(&manga_bg.id, &sid, &batch.chapters, lvl, now_ms());
+                            lib.update_cached_chapter_count(&manga_bg.id, batch.chapters.len() as u32);
+                            lib.enforce_cache_budget(budget);
+                            if changed {
+                                let _ = app_bg.emit(
+                                    "chapters-updated",
+                                    serde_json::json!({
+                                        "manga_id": manga_bg.id,
+                                        "chapters": batch.chapters,
+                                        "incomplete": batch.incomplete,
+                                    }),
+                                );
+                            }
                         }
                     }
-                }
+                });
+            }
+            return Ok(ChapterListDto {
+                chapters: cached,
+                incomplete: false,
             });
         }
-        return Ok(ChapterListDto {
-            chapters: cached,
-            incomplete: false,
-        });
     }
 
     let req_id = request_id.clone();

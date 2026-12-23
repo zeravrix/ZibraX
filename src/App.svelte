@@ -9,7 +9,7 @@
   import Settings from './lib/views/Settings.svelte';
   import About from './lib/views/About.svelte';
   import Onboarding from './lib/components/Onboarding.svelte';
-  import { appState, loadSettings } from './lib/stores/app.svelte.js';
+  import { appState, loadSettings, syncFeed } from './lib/stores/app.svelte.js';
 
   let showOnboarding = $state(false);
 
@@ -17,6 +17,8 @@
     const s = await loadSettings();
     if (s && s.onboarding_completed === false) {
       showOnboarding = true;
+    } else {
+      syncFeed({ forceRefresh: true, notifyOnNew: true });
     }
   });
 </script>
@@ -59,7 +61,12 @@
   {/if}
 
   {#if showOnboarding}
-    <Onboarding onComplete={() => (showOnboarding = false)} />
+    <Onboarding
+      onComplete={() => {
+        showOnboarding = false;
+        syncFeed({ forceRefresh: true, notifyOnNew: true });
+      }}
+    />
   {/if}
 
   {#if appState.notification}
