@@ -6,8 +6,8 @@ use std::path::Path;
 use tauri::State;
 use zibra_core::{
     detect_image_ext, AppSettings, BackupManager, CacheLevel, CacheStats, CatalogSortMode,
-    Chapter, DownloadStatus, DownloadedChapter, Manga, MangaPage, ReadingProgress, SourceTag,
-    CACHE_REVALIDATE_AFTER_MS,
+    Chapter, DownloadStatus, DownloadedChapter, HistoryEntry, Manga, MangaPage, ReadingProgress,
+    SourceTag, CACHE_REVALIDATE_AFTER_MS,
 };
 
 fn now_ms() -> i64 {
@@ -61,8 +61,8 @@ pub struct BackupExportDto {
 }
 
 #[tauri::command]
-pub async fn get_history(state: State<'_, AppState>) -> Result<Vec<Manga>, String> {
-    Ok(state.library.list_history())
+pub async fn get_history(state: State<'_, AppState>) -> Result<Vec<HistoryEntry>, String> {
+    Ok(state.library.list_history_entries())
 }
 
 #[tauri::command]

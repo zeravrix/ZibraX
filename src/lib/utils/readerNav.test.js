@@ -14,6 +14,7 @@ import {
   computeCoverGridColumns,
   formatFeedDateGroup,
   groupFeedItemsByDate,
+  groupHistoryByDate,
   computeMangaProgressRatio,
   computeVirtualWindow,
   findChapterJumpIndex,
@@ -226,6 +227,33 @@ test('feed groups items by Today, Yesterday, and dd.mm newest-first', () => {
       ['Yesterday', ['yest']],
       ['01.12', ['old']],
       ['Unknown', ['none']],
+    ]
+  );
+});
+
+test('history groups by last_read_at and places opened-only items last', () => {
+  const now = new Date(2026, 11, 6, 15, 30, 0).getTime();
+  const todayTs = new Date(2026, 11, 6, 10, 0, 0).getTime();
+  const yestTs = new Date(2026, 11, 5, 19, 0, 0).getTime();
+  const olderTs = new Date(2026, 11, 2, 11, 0, 0).getTime();
+
+  const sections = groupHistoryByDate(
+    [
+      { id: 'opened', last_read_at: null, last_accessed: now },
+      { id: 'older', last_read_at: olderTs, last_accessed: olderTs },
+      { id: 'today', last_read_at: todayTs, last_accessed: todayTs },
+      { id: 'yest', last_read_at: yestTs, last_accessed: now - 100 },
+    ],
+    now
+  );
+
+  assert.deepEqual(
+    sections.map((s) => [s.label, s.items.map((i) => i.id)]),
+    [
+      ['Today', ['today']],
+      ['Yesterday', ['yest']],
+      ['02.12', ['older']],
+      ['Opened', ['opened']],
     ]
   );
 });

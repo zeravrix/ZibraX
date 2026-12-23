@@ -2,12 +2,22 @@ use crate::models::{FeedCacheEntry, Manga, MangaProgressSummary, ReadingProgress
 use chrono::Utc;
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const FEED_CACHE_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HistoryEntry {
+    #[serde(flatten)]
+    pub manga: Manga,
+    pub last_accessed: i64,
+    #[serde(default)]
+    pub last_read_at: Option<i64>,
+}
 
 #[derive(Clone)]
 pub struct LibraryStore {
@@ -58,7 +68,8 @@ impl LibraryStore {
                  cached_chapter_count INTEGER,
                  url TEXT,
                  is_manhwa INTEGER NOT NULL DEFAULT 1,
-                 last_accessed INTEGER NOT NULL
+                 last_accessed INTEGER NOT NULL,
+                 last_read_at INTEGER
              );
 
              CREATE TABLE IF NOT EXISTS reading_progress (
@@ -181,6 +192,17 @@ impl LibraryStore {
                 [],
             );
         }
+        if conn
+            .execute("ALTER TABLE history_manga ADD COLUMN last_read_at INTEGER", [])
+            .is_ok()
+        {
+            let _ = conn.execute(
+                "UPDATE history_manga SET last_read_at = (
+                     SELECT updated_at FROM reading_progress WHERE manga_id = history_manga.id
+                 ) WHERE last_read_at IS NULL",
+                [],
+            );
+        }
     }
 
     /// Exports a self-contained SQLite snapshot (including WAL changes) via `VACUUM INTO`.
@@ -240,18 +262,34 @@ impl LibraryStore {
     }
 
     pub fn list_history(&self) -> Vec<Manga> {
+        self.list_history_entries()
+            .into_iter()
+            .map(|e| e.manga)
+            .collect()
+    }
+
+    pub fn list_history_entries(&self) -> Vec<HistoryEntry> {
         let conn = self.conn.lock();
         let mut stmt = match conn.prepare(
-            "SELECT id, title, cover_url, description, source_id, author, artist, genres_json, status, cached_chapter_count, url, is_manhwa, user_status
-             FROM history_manga ORDER BY last_accessed DESC LIMIT 250",
+            "SELECT id, title, cover_url, description, source_id, author, artist, genres_json, status, cached_chapter_count, url, is_manhwa, user_status, last_accessed, last_read_at
+             FROM history_manga
+             ORDER BY COALESCE(last_read_at, 0) DESC, last_accessed DESC
+             LIMIT 250",
         ) {
             Ok(s) => s,
             Err(_) => return Vec::new(),
         };
 
-        stmt.query_map([], Self::row_to_manga)
-            .map(|rows| rows.filter_map(Result::ok).collect())
-            .unwrap_or_default()
+        stmt.query_map([], |row| {
+            let manga = Self::row_to_manga(row)?;
+            Ok(HistoryEntry {
+                manga,
+                last_accessed: row.get(13)?,
+                last_read_at: row.get::<_, Option<i64>>(14)?.filter(|&v| v > 0),
+            })
+        })
+        .map(|rows| rows.filter_map(Result::ok).collect())
+        .unwrap_or_default()
     }
 
     pub fn get_user_status(&self, manga_id: &str) -> Option<String> {
@@ -518,6 +556,12 @@ impl LibraryStore {
                 progress.updated_at,
             ],
         );
+        let _ = conn.execute(
+            "UPDATE history_manga
+             SET last_read_at = MAX(COALESCE(last_read_at, 0), ?1)
+             WHERE id = ?2",
+            params![progress.updated_at, progress.manga_id],
+        );
         Self::promote_manga_cache_locked(&conn, &progress.manga_id, crate::cache::CacheLevel::Ttl72h);
     }
 
@@ -584,7 +628,7 @@ impl LibraryStore {
                     r.manga_id, r.chapter_id, r.page_index, r.total_pages, r.scroll_offset_y, r.chapter_number, r.updated_at
              FROM history_manga h
              INNER JOIN reading_progress r ON h.id = r.manga_id
-             ORDER BY h.last_accessed DESC
+             ORDER BY COALESCE(h.last_read_at, r.updated_at) DESC, r.updated_at DESC
              LIMIT 1",
             [],
             |row| {

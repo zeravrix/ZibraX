@@ -7,11 +7,25 @@
   function handleKeydown(e) {
     if (e.key === 'Escape') onClose();
   }
+
+  // Render on document.body so fixed positioning is never trapped by ancestor
+  // content-visibility/contain/transform/overflow layers (e.g. CoverGrid cards).
+  function portal(node) {
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.appendChild(node);
+    }
+    return {
+      destroy() {
+        node.remove();
+      },
+    };
+  }
 </script>
 
 <svelte:window on:click={onClose} on:keydown={handleKeydown} />
 
 <div
+  use:portal
   class="context-menu"
   role="menu"
   tabindex="-1"

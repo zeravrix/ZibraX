@@ -5,7 +5,7 @@
   import SearchBar from '../components/SearchBar.svelte';
   import EmptyState from '../components/EmptyState.svelte';
   import { appState, notify, openReader, navigate, mediaUrl, plainSnapshot, toChronologicalChapters } from '../stores/app.svelte.js';
-  import { groupFeedItemsByDate, computeMangaProgressRatio } from '../utils/readerNav.js';
+  import { groupFeedItemsByDate, groupHistoryByDate, computeMangaProgressRatio } from '../utils/readerNav.js';
   import { Heart, History, Trash2, Rss, Download, BookOpen, X, ChevronDown, ChevronRight } from 'lucide-svelte';
 
   export let mode = 'history'; // 'history' | 'favorites' | 'feed' | 'downloads'
@@ -400,6 +400,13 @@
   });
 
   $: groupedFeedSections = groupFeedItemsByDate(filteredFeedItems);
+  $: groupedHistorySections = mode === 'history' ? groupHistoryByDate(filteredMangas) : [];
+
+  function formatGroupTime(tsMs) {
+    const n = Number(tsMs);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    return new Date(n).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
 
   $: filteredDownloads = downloadItems.filter(d =>
     !searchQuery ||
@@ -679,20 +686,49 @@
           {/each}
         </div>
       {/if}
+    {:else if mode === 'history'}
+      {#if filteredMangas.length === 0}
+        <EmptyState
+          title="Nothing here yet..."
+          description="No reading history yet."
+          actionLabel="Explore Manga"
+          onAction={() => navigate('explore')}
+        />
+      {:else}
+        <div class="history-groups">
+          {#each groupedHistorySections as group (group.label)}
+            <section class="feed-date-section">
+              <div class="history-group-header">
+                <h3 class="feed-date-header">{group.label}</h3>
+                {#if group.latestTs > 0}
+                  <span class="history-group-time">{formatGroupTime(group.latestTs)}</span>
+                {/if}
+              </div>
+              <CoverGrid
+                mangas={group.items}
+                {progressMap}
+                {favoritesSet}
+                onToggleFavorite={handleToggleFavorite}
+                onDelete={handleDeleteHistory}
+                onSetStatus={handleSetStatus}
+                emptyMessage="No reading history yet."
+              />
+            </section>
+          {/each}
+        </div>
+      {/if}
     {:else}
       <CoverGrid
         mangas={filteredMangas}
         {progressMap}
         {favoritesSet}
         onToggleFavorite={handleToggleFavorite}
-        onDelete={mode === 'history' ? handleDeleteHistory : null}
+        onDelete={null}
         onSetStatus={handleSetStatus}
         emptyMessage={
           mode === 'favorites' 
             ? 'No favourite manga yet. Explore to add some!' 
-            : mode === 'downloads'
-            ? 'No downloaded chapters found.'
-            : 'No reading history yet.'
+            : 'No downloaded chapters found.'
         }
       />
     {/if}
@@ -793,6 +829,26 @@
     display: flex;
     flex-direction: column;
     gap: var(--z-space-2);
+  }
+
+  .history-groups {
+    display: flex;
+    flex-direction: column;
+    gap: var(--z-space-5);
+    width: 100%;
+    padding-top: var(--z-space-2);
+  }
+
+  .history-group-header {
+    display: flex;
+    align-items: baseline;
+    gap: var(--z-space-2);
+  }
+
+  .history-group-time {
+    font-size: 11px;
+    color: var(--z-text-muted);
+    opacity: 0.75;
   }
 
   .feed-date-header {

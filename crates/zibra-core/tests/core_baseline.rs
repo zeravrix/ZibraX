@@ -1004,3 +1004,47 @@ fn test_unified_cache_levels_promotion_ttl_and_budget() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_history_separates_last_read_at_from_open_access_and_migrates() {
+    let dir = std::env::temp_dir().join(format!(
+        "zibra_core_history_read_at_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let store = LibraryStore::new(&dir).unwrap();
+
+    let read_manga = Manga::new("m-read", "Read Series", "MANGADEX");
+    let opened_manga = Manga::new("m-opened", "Just Opened", "MANGADEX");
+
+    store.record_history(&read_manga);
+    store.save_progress(&ReadingProgress {
+        manga_id: read_manga.id.clone(),
+        chapter_id: "ch-1".into(),
+        page_index: 2,
+        total_pages: Some(15),
+        scroll_offset_y: 0.0,
+        chapter_number: Some(1.0),
+        updated_at: 1_700_000_500_000,
+    });
+
+    // Opening another manga's details updates last_accessed only, NOT last_read_at
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    store.record_history(&opened_manga);
+    // Re-opening read_manga details must NOT change its last_read_at
+    store.record_history(&read_manga);
+
+    let entries = store.list_history_entries();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].manga.id, "m-read", "read manga stays above opened-only manga");
+    assert_eq!(entries[0].last_read_at, Some(1_700_000_500_000));
+    assert_eq!(entries[1].manga.id, "m-opened");
+    assert_eq!(entries[1].last_read_at, None);
+
+    let (latest_m, _) = store.latest_global_read().unwrap();
+    assert_eq!(latest_m.id, "m-read");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

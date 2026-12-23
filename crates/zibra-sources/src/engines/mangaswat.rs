@@ -2,6 +2,7 @@ use crate::extractor::parse_chapter_number;
 use crate::{MangaPageResult, Source};
 use async_trait::async_trait;
 use serde_json::Value;
+use std::collections::HashSet;
 use url::Url;
 use zibra_core::{Chapter, Manga, MangaPage, SourceTag};
 
@@ -128,6 +129,23 @@ impl MangaSwatSource {
         m.enrich_manhwa_tags();
         Some(m)
     }
+    fn parse_latest_from_chapters(&self, root: &Value) -> Vec<Manga> {
+        let mut seen = HashSet::new();
+        let mut items = Vec::new();
+        if let Some(arr) = root.get("results").and_then(|v| v.as_array()) {
+            for ch in arr {
+                let Some(serie) = ch.get("serie").filter(|v| v.is_object()) else {
+                    continue;
+                };
+                if let Some(m) = self.parse_manga(serie) {
+                    if seen.insert(m.id.clone()) {
+                        items.push(m);
+                    }
+                }
+            }
+        }
+        items
+    }
 }
 
 #[async_trait]
@@ -178,17 +196,15 @@ impl Source for MangaSwatSource {
     }
 
     async fn latest(&self, page: u32) -> anyhow::Result<MangaPageResult> {
+        // `/series/` rejects `order_by=-updated_at` (HTTP 400) and defaults to non-chronological order.
+        // `/chapters/?order_by=-created_at` returns newest chapters first with embedded `serie` objects.
         let root = self
             .api_get(&format!(
-                "/series/?page_size=100&page={}",
+                "/chapters/?order_by=-created_at&page_size=100&page={}",
                 page.max(1)
             ))
             .await?;
-        let items: Vec<Manga> = root
-            .get("results")
-            .and_then(|v| v.as_array())
-            .map(|arr| arr.iter().filter_map(|v| self.parse_manga(v)).collect())
-            .unwrap_or_default();
+        let items = self.parse_latest_from_chapters(&root);
         Ok(MangaPageResult {
             has_next_page: root.get("next").and_then(|n| n.as_str()).is_some(),
             items,
@@ -353,5 +369,21 @@ mod tests {
         assert_eq!(pages[0].image_url, "https://appswat.com/v2/media/p1.webp");
         assert_eq!(pages[1].image_url, "https://appswat.com/v2/media/p2.webp");
         assert_eq!(pages[2].image_url, "https://appswat.com/v2/media/p3.webp");
+    }
+
+    #[test]
+    fn latest_from_chapters_deduplicates_preserving_newest_first() {
+        let src = MangaSwatSource::new(reqwest::Client::new());
+        let payload = json!({
+            "results": [
+                { "id": 3, "serie": { "id": 100, "title": "Newest" } },
+                { "id": 2, "serie": { "id": 200, "title": "Second" } },
+                { "id": 1, "serie": { "id": 100, "title": "Newest" } }
+            ]
+        });
+        let items = src.parse_latest_from_chapters(&payload);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].title, "Newest");
+        assert_eq!(items[1].title, "Second");
     }
 }

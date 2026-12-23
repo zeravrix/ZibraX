@@ -276,6 +276,35 @@ export function groupFeedItemsByDate(items, nowMs = Date.now()) {
 }
 
 /**
+ * Groups history entries newest-first by `last_read_at` (Today, Yesterday, dd.mm).
+ * Entries that were only opened without reading go under 'Opened'.
+ */
+export function groupHistoryByDate(items, nowMs = Date.now()) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const sorted = [...items].sort((a, b) => {
+    const ra = Number(a?.last_read_at) || 0;
+    const rb = Number(b?.last_read_at) || 0;
+    if (rb !== ra) return rb - ra;
+    return (Number(b?.last_accessed) || 0) - (Number(a?.last_accessed) || 0);
+  });
+
+  const groups = [];
+  const byLabel = new Map();
+  for (const item of sorted) {
+    const readTs = Number(item?.last_read_at) || 0;
+    const label = readTs > 0 ? formatFeedDateGroup(readTs, nowMs) : 'Opened';
+    let group = byLabel.get(label);
+    if (!group) {
+      group = { label, items: [], latestTs: readTs || Number(item?.last_accessed) || 0 };
+      byLabel.set(label, group);
+      groups.push(group);
+    }
+    group.items.push(item);
+  }
+  return groups;
+}
+
+/**
  * Computes overall manga completion ratio (0..1), dropping below 1.0 whenever unread chapters exist.
  */
 export function computeMangaProgressRatio(summary) {
