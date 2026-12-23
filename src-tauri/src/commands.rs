@@ -6,7 +6,8 @@ use std::path::Path;
 use tauri::State;
 use zibra_core::{
     detect_image_ext, AppSettings, BackupManager, CacheLevel, CacheStats, Chapter, DownloadStatus,
-    DownloadedChapter, HistoryEntry, Manga, MangaPage, ReadingProgress, CACHE_REVALIDATE_AFTER_MS,
+    DownloadedChapter, HistoryEntry, Manga, MangaPage, MigrationReport, ReadingProgress,
+    CACHE_REVALIDATE_AFTER_MS,
 };
 
 fn now_ms() -> i64 {
@@ -96,6 +97,19 @@ pub async fn set_manga_status(
     state
         .library
         .set_manga_status_with_manga(manga.as_ref(), &manga_id, &status)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn migrate_manga_source(
+    state: State<'_, AppState>,
+    old_manga_id: String,
+    new_manga: Manga,
+    new_chapters: Vec<Chapter>,
+) -> Result<MigrationReport, String> {
+    state
+        .library
+        .migrate_manga_source(&old_manga_id, &new_manga, &new_chapters)
         .map_err(|e| e.to_string())
 }
 

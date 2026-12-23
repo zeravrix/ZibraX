@@ -210,6 +210,7 @@ pub fn run() {
             commands::is_favorite,
             commands::remove_history,
             commands::set_manga_status,
+            commands::migrate_manga_source,
             commands::record_history,
             commands::get_reading_progress,
             commands::get_progress_summaries,

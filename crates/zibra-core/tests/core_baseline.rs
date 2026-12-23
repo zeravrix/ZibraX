@@ -1065,3 +1065,75 @@ fn test_history_separates_last_read_at_from_open_access_and_migrates() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_migrate_manga_source_atomic_chapter_number_mapping() {
+    use zibra_core::Chapter;
+
+    let dir = std::env::temp_dir().join(format!(
+        "zibra_core_migrate_test_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let store = LibraryStore::new(&dir).unwrap();
+
+    let mut old = Manga::new("old-1", "Hero Title", "SOURCE_A");
+    old.user_status = Some("READING".into());
+    store.save_favorite(&old).unwrap();
+    store.record_history(&old);
+    store.save_progress(&ReadingProgress {
+        manga_id: "old-1".into(),
+        chapter_id: "old-ch-1".into(),
+        page_index: 10,
+        total_pages: Some(12),
+        scroll_offset_y: 0.0,
+        chapter_number: Some(1.0),
+        updated_at: 1_700_000_100_000,
+    });
+    store.save_progress(&ReadingProgress {
+        manga_id: "old-1".into(),
+        chapter_id: "old-ch-10-5".into(),
+        page_index: 5,
+        total_pages: Some(20),
+        scroll_offset_y: 12.0,
+        chapter_number: Some(10.5),
+        updated_at: 1_700_000_200_000,
+    });
+
+    let target = Manga::new("new-1", "Hero Title", "SOURCE_B");
+    let target_chapters = vec![
+        Chapter::new("new-ch-1", "new-1", "Ch 1", Some(1.0), "SOURCE_B"),
+        Chapter::new("new-ch-10-5", "new-1", "Ch 10.5", Some(10.5), "SOURCE_B"),
+        Chapter::new("new-ch-11", "new-1", "Ch 11", Some(11.0), "SOURCE_B"),
+    ];
+
+    // Invalid same-id migration leaves old entry intact
+    assert!(store.migrate_manga_source("old-1", &old, &target_chapters).is_err());
+    assert!(store.is_favorite("old-1"));
+
+    let report = store
+        .migrate_manga_source("old-1", &target, &target_chapters)
+        .unwrap();
+    assert!(report.migrated_favorite);
+    assert!(report.migrated_history);
+    assert_eq!(report.total_old_read_chapters, 2);
+    assert_eq!(report.mapped_read_chapters, 2);
+    assert_eq!(report.mapped_progress_chapter_id.as_deref(), Some("new-ch-10-5"));
+
+    // Old entry removed; new entry carries favourite, status, history, read chapters, and progress
+    assert!(!store.is_favorite("old-1"));
+    assert!(store.latest_progress("old-1").is_none());
+    assert!(store.is_favorite("new-1"));
+    assert_eq!(store.get_user_status("new-1").as_deref(), Some("READING"));
+    let read_ids = store.read_chapter_ids("new-1");
+    assert!(read_ids.contains("new-ch-1"));
+    assert!(read_ids.contains("new-ch-10-5"));
+    let prog = store.latest_progress("new-1").unwrap();
+    assert_eq!(prog.chapter_id, "new-ch-10-5");
+    assert_eq!(prog.page_index, 5);
+    assert_eq!(store.list_history_entries()[0].last_read_at, Some(1_700_000_200_000));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

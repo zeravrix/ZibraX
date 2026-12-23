@@ -5,9 +5,11 @@
   import { appState, goBack, openReader, notify, toChronologicalChapters, mediaUrl, plainSnapshot } from '../stores/app.svelte.js';
   import { computeMangaProgressRatio, computeVirtualWindow, findChapterJumpIndex } from '../utils/readerNav.js';
   import CloudflareGate from '../components/CloudflareGate.svelte';
+  import ContextMenu from '../components/ContextMenu.svelte';
+  import MigrateSourceModal from '../components/MigrateSourceModal.svelte';
   import { 
     ArrowLeft, Heart, Play, Download, BookOpen, 
-    Check, ShieldAlert, CheckCircle, Clock, User
+    Check, ShieldAlert, CheckCircle, Clock, User, MoreVertical, ArrowRightLeft
   } from 'lucide-svelte';
 
   const CHAPTER_ROW_STEP = 60;
@@ -29,7 +31,34 @@
   let jumpChapterInput = '';
   let highlightedChapterId = null;
   let showCookieModal = false;
+  let showMoreMenu = false;
+  let moreMenuPos = { x: 0, y: 0 };
+  let showMigrateModal = false;
   let readChapters = new Set();
+
+  function openMoreMenu(e) {
+    e.stopPropagation();
+    const rect = e.currentTarget.getBoundingClientRect();
+    moreMenuPos = { x: rect.left, y: rect.bottom + 6 };
+    showMoreMenu = !showMoreMenu;
+  }
+
+  $: moreMenuItems = [
+    {
+      label: 'Migrate Source',
+      icon: ArrowRightLeft,
+      action: () => {
+        showMigrateModal = true;
+      },
+    },
+  ];
+
+  async function handleMigrated(newManga) {
+    showMigrateModal = false;
+    manga = newManga;
+    appState.activeManga = newManga;
+    await loadDetails();
+  }
   let downloadedIds = new Set();
   let queuingIds = new Set();
   let detailsViewEl = null;
@@ -398,6 +427,15 @@
               <Heart size={16} fill={isFavorite ? "currentColor" : "none"} />
               <span>{isFavorite ? 'Following' : 'Follow'}</span>
             </button>
+            <button
+              type="button"
+              class="more-btn"
+              aria-label="More actions"
+              title="More actions"
+              on:click={openMoreMenu}
+            >
+              <MoreVertical size={18} />
+            </button>
           </div>
         </div>
       </div>
@@ -568,6 +606,35 @@
           loadDetails();
         }}
         onClose={() => (showCookieModal = false)}
+      />
+    </div>
+  {/if}
+
+  {#if showMoreMenu}
+    <ContextMenu
+      x={moreMenuPos.x}
+      y={moreMenuPos.y}
+      items={moreMenuItems}
+      onClose={() => (showMoreMenu = false)}
+    />
+  {/if}
+
+  {#if showMigrateModal}
+    <div
+      class="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      tabindex="-1"
+      on:click|self={() => (showMigrateModal = false)}
+      on:keydown={(e) => e.key === 'Escape' && (showMigrateModal = false)}
+    >
+      <MigrateSourceModal
+        sourceManga={manga}
+        oldChapters={chapters}
+        oldReadCount={readChapters.size}
+        oldProgressChapterNum={progress?.chapter_number ?? null}
+        onClose={() => (showMigrateModal = false)}
+        onMigrated={handleMigrated}
       />
     </div>
   {/if}
@@ -788,6 +855,21 @@
   }
 
   .follow-btn:hover {
+    background: var(--z-border-hover);
+    border-color: var(--z-accent);
+  }
+
+  .more-btn {
+    width: 44px;
+    height: 44px;
+    border-radius: var(--z-radius-md);
+    background: var(--z-surface-raised);
+    border: 1px solid var(--z-border);
+    color: var(--z-text);
+    transition: all var(--z-duration-fast) var(--z-ease-out);
+  }
+
+  .more-btn:hover {
     background: var(--z-border-hover);
     border-color: var(--z-accent);
   }

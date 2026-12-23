@@ -1,4 +1,4 @@
-use crate::models::{FeedCacheEntry, Manga, MangaProgressSummary, ReadingProgress};
+use crate::models::{Chapter, FeedCacheEntry, Manga, MangaProgressSummary, ReadingProgress};
 use chrono::Utc;
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -17,6 +17,20 @@ pub struct HistoryEntry {
     pub last_accessed: i64,
     #[serde(default)]
     pub last_read_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MigrationReport {
+    pub migrated_favorite: bool,
+    pub migrated_history: bool,
+    pub mapped_read_chapters: usize,
+    pub total_old_read_chapters: usize,
+    pub mapped_progress_chapter_id: Option<String>,
+    pub mapped_progress_chapter_number: Option<f32>,
+}
+
+fn chapter_num_key(num: f32) -> i64 {
+    (num as f64 * 1000.0).round() as i64
 }
 
 #[derive(Clone)]
@@ -961,5 +975,232 @@ impl LibraryStore {
         }
 
         map
+    }
+
+    /// Atomically migrates favourite, user_status, history timestamps, read chapters,
+    /// and reading progress from `old_manga_id` to `new_manga` by matching chapter numbers.
+    /// Leaves the old entry completely intact if the transaction fails.
+    pub fn migrate_manga_source(
+        &self,
+        old_manga_id: &str,
+        new_manga: &Manga,
+        new_chapters: &[Chapter],
+    ) -> anyhow::Result<MigrationReport> {
+        if old_manga_id.trim().is_empty() || new_manga.id.trim().is_empty() {
+            anyhow::bail!("Source and target manga IDs must be non-empty");
+        }
+        if old_manga_id == new_manga.id {
+            anyhow::bail!("Cannot migrate a manga to the same source entry");
+        }
+
+        let mut new_by_num: HashMap<i64, &Chapter> = HashMap::new();
+        for ch in new_chapters {
+            if let Some(num) = ch.number {
+                new_by_num.entry(chapter_num_key(num)).or_insert(ch);
+            }
+        }
+
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+
+        let old_fav: Option<(String, i64, Option<String>)> = tx
+            .query_row(
+                "SELECT category, added_at, user_status FROM library_manga WHERE id = ?1",
+                params![old_manga_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+
+        let old_hist: Option<(i64, Option<i64>, Option<String>)> = tx
+            .query_row(
+                "SELECT last_accessed, last_read_at, user_status FROM history_manga WHERE id = ?1",
+                params![old_manga_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+
+        let old_progress: Option<ReadingProgress> = tx
+            .query_row(
+                "SELECT manga_id, chapter_id, page_index, total_pages, scroll_offset_y, chapter_number, updated_at
+                 FROM reading_progress WHERE manga_id = ?1",
+                params![old_manga_id],
+                |r| {
+                    Ok(ReadingProgress {
+                        manga_id: r.get(0)?,
+                        chapter_id: r.get(1)?,
+                        page_index: r.get::<_, i64>(2)?.max(0) as usize,
+                        total_pages: r.get::<_, Option<i64>>(3)?.filter(|&v| v > 0).map(|v| v as usize),
+                        scroll_offset_y: r.get(4)?,
+                        chapter_number: r.get(5)?,
+                        updated_at: r.get(6)?,
+                    })
+                },
+            )
+            .optional()?;
+
+        type OldChRow = (i64, Option<i64>, f32, Option<f32>, i64);
+        let old_ch_rows: Vec<OldChRow> = tx
+            .prepare(
+                "SELECT page_index, total_pages, scroll_offset_y, chapter_number, updated_at
+                 FROM chapter_progress WHERE manga_id = ?1",
+            )?
+            .query_map(params![old_manga_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .filter_map(Result::ok)
+            .collect();
+
+        let user_status = old_fav
+            .as_ref()
+            .and_then(|(_, _, s)| s.clone())
+            .or_else(|| old_hist.as_ref().and_then(|(_, _, s)| s.clone()))
+            .or_else(|| new_manga.user_status.clone());
+        let genres_json = serde_json::to_string(&new_manga.genres).unwrap_or_else(|_| "[]".to_string());
+        let cached_count = if new_chapters.is_empty() {
+            new_manga.cached_chapter_count
+        } else {
+            Some(new_chapters.len() as u32)
+        };
+        let now = Utc::now().timestamp_millis();
+
+        let migrated_favorite = old_fav.is_some();
+        if let Some((category, added_at, _)) = old_fav {
+            tx.execute(
+                "INSERT INTO library_manga (id, title, cover_url, description, source_id, author, artist, genres_json, status, user_status, cached_chapter_count, url, is_manhwa, category, added_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                 ON CONFLICT(id) DO UPDATE SET
+                     user_status = COALESCE(excluded.user_status, library_manga.user_status),
+                     category = excluded.category,
+                     added_at = MIN(library_manga.added_at, excluded.added_at)",
+                params![
+                    new_manga.id,
+                    new_manga.title,
+                    new_manga.cover_url,
+                    new_manga.description,
+                    new_manga.source_id,
+                    new_manga.author,
+                    new_manga.artist,
+                    genres_json,
+                    new_manga.status,
+                    user_status,
+                    cached_count,
+                    new_manga.url,
+                    if new_manga.is_manhwa { 1 } else { 0 },
+                    category,
+                    added_at,
+                ],
+            )?;
+        }
+
+        let migrated_history = old_hist.is_some() || old_progress.is_some();
+        if migrated_history {
+            let (last_accessed, last_read_at) = old_hist
+                .map(|(la, lr, _)| (la, lr))
+                .unwrap_or((now, old_progress.as_ref().map(|p| p.updated_at)));
+            tx.execute(
+                "INSERT INTO history_manga (id, title, cover_url, description, source_id, author, artist, genres_json, status, user_status, cached_chapter_count, url, is_manhwa, last_accessed, last_read_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                 ON CONFLICT(id) DO UPDATE SET
+                     user_status = COALESCE(excluded.user_status, history_manga.user_status),
+                     last_accessed = MAX(history_manga.last_accessed, excluded.last_accessed),
+                     last_read_at = MAX(COALESCE(history_manga.last_read_at, 0), COALESCE(excluded.last_read_at, 0))",
+                params![
+                    new_manga.id,
+                    new_manga.title,
+                    new_manga.cover_url,
+                    new_manga.description,
+                    new_manga.source_id,
+                    new_manga.author,
+                    new_manga.artist,
+                    genres_json,
+                    new_manga.status,
+                    user_status,
+                    cached_count,
+                    new_manga.url,
+                    if new_manga.is_manhwa { 1 } else { 0 },
+                    last_accessed,
+                    last_read_at,
+                ],
+            )?;
+        }
+
+        let total_old_read_chapters = old_ch_rows.len();
+        let mut mapped_read_chapters = 0usize;
+        for (page_index, total_pages, scroll_offset_y, ch_num_opt, updated_at) in old_ch_rows {
+            let Some(ch_num) = ch_num_opt else { continue };
+            let Some(target) = new_by_num.get(&chapter_num_key(ch_num)) else {
+                continue;
+            };
+            tx.execute(
+                "INSERT INTO chapter_progress (manga_id, chapter_id, page_index, total_pages, scroll_offset_y, chapter_number, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(manga_id, chapter_id) DO UPDATE SET
+                     page_index = MAX(chapter_progress.page_index, excluded.page_index),
+                     updated_at = MAX(chapter_progress.updated_at, excluded.updated_at)",
+                params![
+                    new_manga.id,
+                    target.id,
+                    page_index,
+                    total_pages,
+                    scroll_offset_y,
+                    target.number,
+                    updated_at,
+                ],
+            )?;
+            mapped_read_chapters += 1;
+        }
+
+        let mut mapped_progress_chapter_id = None;
+        let mut mapped_progress_chapter_number = None;
+        if let Some(prog) = old_progress {
+            if let Some(num) = prog.chapter_number {
+                if let Some(target) = new_by_num.get(&chapter_num_key(num)) {
+                    tx.execute(
+                        "INSERT INTO reading_progress (manga_id, chapter_id, page_index, total_pages, scroll_offset_y, chapter_number, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                         ON CONFLICT(manga_id) DO UPDATE SET
+                             chapter_id = excluded.chapter_id,
+                             page_index = excluded.page_index,
+                             total_pages = COALESCE(excluded.total_pages, reading_progress.total_pages),
+                             scroll_offset_y = excluded.scroll_offset_y,
+                             chapter_number = excluded.chapter_number,
+                             updated_at = excluded.updated_at",
+                        params![
+                            new_manga.id,
+                            target.id,
+                            prog.page_index as i64,
+                            prog.total_pages.map(|n| n as i64),
+                            prog.scroll_offset_y,
+                            target.number,
+                            prog.updated_at,
+                        ],
+                    )?;
+                    mapped_progress_chapter_id = Some(target.id.clone());
+                    mapped_progress_chapter_number = target.number;
+                }
+            }
+        }
+
+        tx.execute("DELETE FROM library_manga WHERE id = ?1", params![old_manga_id])?;
+        tx.execute("DELETE FROM history_manga WHERE id = ?1", params![old_manga_id])?;
+        tx.execute("DELETE FROM reading_progress WHERE manga_id = ?1", params![old_manga_id])?;
+        tx.execute("DELETE FROM chapter_progress WHERE manga_id = ?1", params![old_manga_id])?;
+        tx.execute("DELETE FROM feed_cache WHERE manga_id = ?1", params![old_manga_id])?;
+        tx.commit()?;
+
+        if migrated_favorite {
+            Self::promote_manga_cache_locked(&conn, &new_manga.id, crate::cache::CacheLevel::Permanent);
+        } else if migrated_history {
+            Self::promote_manga_cache_locked(&conn, &new_manga.id, crate::cache::CacheLevel::Ttl72h);
+        }
+
+        Ok(MigrationReport {
+            migrated_favorite,
+            migrated_history,
+            mapped_read_chapters,
+            total_old_read_chapters,
+            mapped_progress_chapter_id,
+            mapped_progress_chapter_number,
+        })
     }
 }
