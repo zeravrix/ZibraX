@@ -148,6 +148,8 @@ pub struct AppSettings {
     pub komga_api_key: String,
     pub kavita_server_url: String,
     pub kavita_api_key: String,
+    #[serde(default)]
+    pub onboarding_completed: bool,
 }
 
 impl Default for AppSettings {
@@ -177,6 +179,7 @@ impl Default for AppSettings {
             komga_api_key: String::new(),
             kavita_server_url: String::new(),
             kavita_api_key: String::new(),
+            onboarding_completed: false,
         }
     }
 }

@@ -1,4 +1,4 @@
-name: Build & Release ZIBRA (Windows & Linux)
+name: Build & Release ZIBRA (Windows, Linux, macOS)
 
 on:
   push:
@@ -32,7 +32,7 @@ jobs:
       - name: Build frontend & run JS tests
         run: |
           npm ci --ignore-scripts
-          node --test src/lib/utils/readerNav.test.js
+          node --test src/lib/utils/readerNav.test.js src/lib/utils/theme.test.js
           npm run build
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -70,16 +70,14 @@ jobs:
       - name: Build frontend & run JS tests
         run: |
           npm ci --ignore-scripts
-          node --test src/lib/utils/readerNav.test.js
+          node --test src/lib/utils/readerNav.test.js src/lib/utils/theme.test.js
           npm run build
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
-      - name: Install Inno Setup
-        run: choco install innosetup -y --no-progress
       - name: Run Rust workspace tests
         run: cargo test --workspace
-      - name: Build release binary
-        run: cargo build --release -p zibra-desktop
+      - name: Build release binary & NSIS installer (with WebView2)
+        run: npx tauri build --bundles nsis
       - name: Package Windows Artifacts
         shell: pwsh
         run: |
@@ -93,8 +91,8 @@ jobs:
           Copy-Item LICENSE, README.md "dist-win/ZibraX-v$v-PC-Portable/"
           Compress-Archive -Path "dist-win/ZibraX-v$v-PC-Portable/*" -DestinationPath "ZibraX-v$v-PC-Portable.zip" -Force
 
-          # 2. Inno Setup installer
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" distribution/windows/ZibraX.iss
+          # 2. Tauri NSIS installer (includes WebView2 bootstrapper)
+          Get-ChildItem "target/release/bundle/nsis/*setup.exe" | Select-Object -First 1 | Copy-Item -Destination "ZibraX-v$v-PC-Setup.exe" -Force
 
           # 3. Store MSIX & MSIXUPLOAD layout
           New-Item -ItemType Directory -Force -Path msix-layout/Assets
@@ -119,3 +117,30 @@ jobs:
             ZibraX-v2.3.1-PC-Setup.exe
             ZERAVRIX-Store-2.3.1-x64.msix
             ZERAVRIX-Store-2.3.1-x64.msixupload
+
+  build-macos:
+    name: Build macOS (untested artifact)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Node.js & build frontend
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Build frontend & run JS tests
+        run: |
+          npm ci --ignore-scripts
+          node --test src/lib/utils/readerNav.test.js src/lib/utils/theme.test.js
+          npm run build
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Build macOS app bundle & DMG (untested)
+        run: npx tauri build --bundles dmg
+      - name: Upload macOS Artifact (untested)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZibraX-macOS-untested
+          path: |
+            target/release/bundle/dmg/*.dmg
+            target/release/bundle/macos/*.app

@@ -8,10 +8,16 @@
   import Reader from './lib/views/Reader.svelte';
   import Settings from './lib/views/Settings.svelte';
   import About from './lib/views/About.svelte';
+  import Onboarding from './lib/components/Onboarding.svelte';
   import { appState, loadSettings } from './lib/stores/app.svelte.js';
 
+  let showOnboarding = $state(false);
+
   onMount(async () => {
-    await loadSettings();
+    const s = await loadSettings();
+    if (s && s.onboarding_completed === false) {
+      showOnboarding = true;
+    }
   });
 </script>
 
@@ -50,6 +56,10 @@
 
   {#if appState.currentScreen === 'history'}
     <FloatingContinue />
+  {/if}
+
+  {#if showOnboarding}
+    <Onboarding onComplete={() => (showOnboarding = false)} />
   {/if}
 
   {#if appState.notification}
