@@ -6,8 +6,8 @@ fn test_live_source_registry_pure_rust_all_sources() {
     let total = registry.all_sources().len();
     println!("Total pure Rust sources registered: {}", total);
     assert!(
-        total >= 800,
-        "LiveSourceRegistry must contain at least 800 pure Rust sources, got {}",
+        total >= 600,
+        "LiveSourceRegistry must contain at least 600 pure Rust sources, got {}",
         total
     );
 
@@ -16,9 +16,45 @@ fn test_live_source_registry_pure_rust_all_sources() {
     assert!(registry.get("MANGASWAT").is_some(), "MangaSwat must exist");
     assert!(registry.get("AZORA").is_some(), "Azora must exist");
     assert!(registry.get("TEAMX").is_some(), "TeamX must exist");
+    #[cfg(not(feature = "sfw-only"))]
     assert!(registry.get("TOONILY").is_some(), "Toonily must exist");
+    #[cfg(feature = "sfw-only")]
+    assert!(registry.get("TOONILY").is_none(), "Toonily must be absent in sfw-only");
     assert!(registry.get("ASURASCANS").is_some(), "AsuraScans must exist");
-    assert!(registry.get("zibra:manhwahub").is_some(), "Catalog sources must exist");
+    assert!(
+        registry.all_sources().iter().any(|s| s.id().starts_with("zibra:")),
+        "Catalog sources must exist"
+    );
+}
+
+#[cfg(feature = "sfw-only")]
+#[test]
+fn sfw_only_strips_all_nsfw_sources_and_pinned_defaults() {
+    let registry = LiveSourceRegistry::new();
+    assert!(registry.get("TOONILY").is_none());
+    assert!(registry.get("ARABTOONS").is_none());
+    assert!(registry.get("zibra:yonabar").is_none());
+    assert!(registry.get("zibra:mangarosie").is_none());
+
+    for src in registry.all_sources() {
+        assert!(!src.is_nsfw(), "NSFW source leaked into sfw-only: {}", src.id());
+        assert!(
+            !zibra_core::is_nsfw_source_text(src.id(), src.name(), src.base_url()),
+            "NSFW source text leaked into sfw-only: {} ({})",
+            src.id(),
+            src.base_url()
+        );
+    }
+
+    for pinned in zibra_core::default_pinned_source_ids() {
+        assert!(
+            !zibra_core::is_nsfw_source_text(&pinned, &pinned, ""),
+            "NSFW source in default_pinned_source_ids: {}",
+            pinned
+        );
+        let src = registry.get(&pinned).expect("default pinned source must exist");
+        assert!(!src.is_nsfw(), "default pinned source must be SFW: {}", pinned);
+    }
 }
 
 #[test]

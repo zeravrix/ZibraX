@@ -59,6 +59,7 @@ export const appState = $state({
   selectedSourceId: 'MANGADEX',
   exploreState: null,
   exploreResetSeq: 0,
+  sfwOnly: import.meta.env.VITE_SFW_ONLY === '1',
   notification: null,
 });
 
@@ -106,7 +107,11 @@ export function goBack() {
 
 export async function loadSettings() {
   try {
-    const s = await invoke('get_settings');
+    const [s, sfwOnly] = await Promise.all([
+      invoke('get_settings'),
+      invoke('is_sfw_only').catch(() => import.meta.env.VITE_SFW_ONLY === '1'),
+    ]);
+    appState.sfwOnly = Boolean(sfwOnly) || import.meta.env.VITE_SFW_ONLY === '1';
     appState.settings = s;
     applyTheme(s);
     return s;

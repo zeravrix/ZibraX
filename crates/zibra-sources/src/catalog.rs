@@ -91,6 +91,14 @@ pub fn build(
             continue;
         }
         let id = r.id.clone().unwrap_or_else(|| format!("zibra:{}", r.name.to_lowercase()));
+        #[cfg(feature = "sfw-only")]
+        if r.is_nsfw
+            || zibra_core::is_nsfw_source_text(&id, &r.title, &r.domain)
+            || zibra_core::is_nsfw_source_text("", "", r.list_path.as_deref().unwrap_or(""))
+        {
+            skipped += 1;
+            continue;
+        }
         let url = if r.domain.starts_with("http") {
             r.domain.clone()
         } else {
@@ -147,7 +155,13 @@ mod tests {
         let records = parse(BUNDLED).unwrap();
         assert!(records.len() > 1000, "Bundled catalog must contain 1000+ sources");
         let (srcs, _) = build(&records, &reqwest::Client::new(), &HashSet::new(), 100);
-        assert!(srcs.len() > 800, "Must build 800+ working sources in pure Rust");
+        let min_expected = if cfg!(feature = "sfw-only") { 500 } else { 800 };
+        assert!(
+            srcs.len() > min_expected,
+            "Must build {}+ working sources in pure Rust, got {}",
+            min_expected,
+            srcs.len()
+        );
         assert!(srcs.iter().all(|s| s.id().starts_with("zibra:")));
     }
 
@@ -180,13 +194,13 @@ mod tests {
     #[test]
     fn build_preserves_distinct_path_variants() {
         let records = rec(r#"[
-            {"name":"ToomicsEN","title":"Toomics EN","lang":"en","domain":"toomics.com/en","family":"generic"},
-            {"name":"ToomicsFR","title":"Toomics FR","lang":"fr","domain":"https://www.toomics.com/fr/","family":"generic"},
-            {"name":"ToomicsENDup","title":"Toomics EN Dup","lang":"en","domain":"www.toomics.com/en","family":"generic"}
+            {"name":"MultiEN","title":"Multi EN","lang":"en","domain":"multireader.org/en","family":"generic"},
+            {"name":"MultiFR","title":"Multi FR","lang":"fr","domain":"https://www.multireader.org/fr/","family":"generic"},
+            {"name":"MultiENDup","title":"Multi EN Dup","lang":"en","domain":"www.multireader.org/en","family":"generic"}
         ]"#);
         let (srcs, skipped) = build(&records, &reqwest::Client::new(), &HashSet::new(), 100);
         let ids: Vec<_> = srcs.iter().map(|s| s.id().to_string()).collect();
-        assert_eq!(ids, ["zibra:toomicsen", "zibra:toomicsfr"]);
+        assert_eq!(ids, ["zibra:multien", "zibra:multifr"]);
         assert_eq!(skipped, 1);
     }
 }

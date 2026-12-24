@@ -126,6 +126,7 @@ impl LiveSourceRegistry {
                 }
                 src
             }),
+            #[cfg(not(feature = "sfw-only"))]
             Arc::new(
                 MadaraEngine::new(
                     "TOONILY",
@@ -147,6 +148,7 @@ impl LiveSourceRegistry {
                 vec![SourceTag::Arabic, SourceTag::Manhwa, SourceTag::Popular],
                 client.clone(),
             )),
+            #[cfg(not(feature = "sfw-only"))]
             Arc::new(MadaraEngine::new(
                 "ARABTOONS",
                 "ArabToons",
@@ -209,6 +211,9 @@ impl LiveSourceRegistry {
             Err(e) => eprintln!("zibra: bundled source catalog is invalid: {e}"),
         }
 
+        #[cfg(feature = "sfw-only")]
+        sources.retain(|s| !s.is_nsfw());
+
         let mut source_map = HashMap::new();
         for s in &sources {
             source_map.insert(s.id().to_string(), s.clone());
@@ -246,6 +251,7 @@ impl LiveSourceRegistry {
         search_query: &str,
         nsfw_enabled: bool,
     ) -> Vec<Arc<dyn Source>> {
+        let nsfw_enabled = if cfg!(feature = "sfw-only") { false } else { nsfw_enabled };
         let q = search_query.trim().to_lowercase();
         let mut filtered: Vec<Arc<dyn Source>> = self
             .sources
@@ -276,6 +282,7 @@ impl LiveSourceRegistry {
         query: Option<&str>,
         nsfw_enabled: bool,
     ) -> anyhow::Result<MangaPageResult> {
+        let nsfw_enabled = if cfg!(feature = "sfw-only") { false } else { nsfw_enabled };
         let src = self
             .get(source_id)
             .ok_or_else(|| anyhow::anyhow!("Unknown source {}", source_id))?;
@@ -301,6 +308,7 @@ impl LiveSourceRegistry {
         pinned_ids: &HashSet<String>,
         nsfw_enabled: bool,
     ) -> Vec<zibra_core::Manga> {
+        let nsfw_enabled = if cfg!(feature = "sfw-only") { false } else { nsfw_enabled };
         let q = query.trim().to_string();
         if q.is_empty() {
             return Vec::new();

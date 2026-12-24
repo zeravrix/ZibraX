@@ -4090,7 +4090,7 @@
     "domain": "yonabar.xyz",
     "family": "madara",
     "is_broken": false,
-    "is_nsfw": false,
+    "is_nsfw": true,
     "list_path": "yaoi/"
   },
   {
@@ -5058,7 +5058,7 @@
     "domain": "toon69.com",
     "family": "madara",
     "is_broken": true,
-    "is_nsfw": false,
+    "is_nsfw": true,
     "list_path": "manga/"
   },
   {

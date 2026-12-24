@@ -217,6 +217,7 @@ pub fn run() {
             commands::save_reading_progress,
             commands::mark_chapter_read,
             commands::get_read_chapters,
+            commands::is_sfw_only,
             commands::get_settings,
             commands::save_settings,
             commands::toggle_source_pin,

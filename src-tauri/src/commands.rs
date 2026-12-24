@@ -107,6 +107,12 @@ pub async fn migrate_manga_source(
     new_manga: Manga,
     new_chapters: Vec<Chapter>,
 ) -> Result<MigrationReport, String> {
+    #[cfg(feature = "sfw-only")]
+    if new_manga.is_nsfw()
+        || zibra_core::is_nsfw_source_text(&new_manga.source_id, &new_manga.source_id, &new_manga.id)
+    {
+        return Err("Source is unavailable in this build".to_string());
+    }
     state
         .library
         .migrate_manga_source(&old_manga_id, &new_manga, &new_chapters)
@@ -154,6 +160,11 @@ pub async fn mark_chapter_read(
         updated_at,
     });
     Ok(())
+}
+
+#[tauri::command]
+pub fn is_sfw_only() -> bool {
+    cfg!(feature = "sfw-only")
 }
 
 #[tauri::command]
@@ -211,7 +222,11 @@ pub async fn get_sources(
     nsfw_enabled: Option<bool>,
 ) -> Result<Vec<SourceInfo>, String> {
     let settings = state.settings_store.load();
-    let nsfw = nsfw_enabled.unwrap_or(settings.nsfw_enabled);
+    let nsfw = if cfg!(feature = "sfw-only") {
+        false
+    } else {
+        nsfw_enabled.unwrap_or(settings.nsfw_enabled)
+    };
     let lang = lang_filter.unwrap_or_else(|| "ALL".to_string());
     let q = query.unwrap_or_default();
 
@@ -245,7 +260,11 @@ pub async fn fetch_source_page(
     nsfw_enabled: Option<bool>,
 ) -> Result<MangaPageResultDto, String> {
     let settings = state.settings_store.load();
-    let nsfw = nsfw_enabled.unwrap_or(settings.nsfw_enabled);
+    let nsfw = if cfg!(feature = "sfw-only") {
+        false
+    } else {
+        nsfw_enabled.unwrap_or(settings.nsfw_enabled)
+    };
 
     let result = state
         .registry()
@@ -267,7 +286,11 @@ pub async fn search_global(
     nsfw_enabled: Option<bool>,
 ) -> Result<Vec<Manga>, String> {
     let settings = state.settings_store.load();
-    let nsfw = nsfw_enabled.unwrap_or(settings.nsfw_enabled);
+    let nsfw = if cfg!(feature = "sfw-only") {
+        false
+    } else {
+        nsfw_enabled.unwrap_or(settings.nsfw_enabled)
+    };
     let pinned: HashSet<String> = if let Some(p) = pinned_ids {
         p.into_iter().collect()
     } else {
@@ -323,7 +346,7 @@ pub async fn get_manga_details(
 ) -> Result<Manga, String> {
     use tauri::Emitter;
     let settings = state.settings_store.load();
-    let nsfw_enabled = settings.nsfw_enabled;
+    let nsfw_enabled = if cfg!(feature = "sfw-only") { false } else { settings.nsfw_enabled };
     let src = state
         .registry()
         .get(&source_id)
@@ -408,7 +431,7 @@ pub async fn get_chapters(
 ) -> Result<ChapterListDto, String> {
     use tauri::Emitter;
     let settings = state.settings_store.load();
-    let nsfw_enabled = settings.nsfw_enabled;
+    let nsfw_enabled = if cfg!(feature = "sfw-only") { false } else { settings.nsfw_enabled };
     let src = state
         .registry()
         .get(&source_id)
@@ -519,7 +542,7 @@ pub async fn get_pages(
         }
     }
 
-    let nsfw_enabled = state.settings_store.load().nsfw_enabled;
+    let nsfw_enabled = if cfg!(feature = "sfw-only") { false } else { state.settings_store.load().nsfw_enabled };
     let src = state
         .registry()
         .get(&source_id)

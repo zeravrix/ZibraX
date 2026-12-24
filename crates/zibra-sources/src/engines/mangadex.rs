@@ -236,6 +236,14 @@ impl MangaDexSource {
     }
 }
 
+fn content_rating_query() -> &'static str {
+    if cfg!(feature = "sfw-only") {
+        "contentRating[]=safe"
+    } else {
+        "contentRating[]=safe&contentRating[]=suggestive"
+    }
+}
+
 #[async_trait]
 impl Source for MangaDexSource {
     fn id(&self) -> &str { "MANGADEX" }
@@ -259,8 +267,10 @@ impl Source for MangaDexSource {
     async fn popular(&self, page: u32) -> anyhow::Result<MangaPageResult> {
         let offset = (page.saturating_sub(1)) * 24;
         let url = format!(
-            "{}/manga?limit=24&offset={}&includes[]=cover_art&contentRating[]=safe&contentRating[]=suggestive&order[followedCount]=desc",
-            self.api_url, offset
+            "{}/manga?limit=24&offset={}&includes[]=cover_art&{}&order[followedCount]=desc",
+            self.api_url,
+            offset,
+            content_rating_query()
         );
         self.fetch_list(&url).await
     }
@@ -268,8 +278,10 @@ impl Source for MangaDexSource {
     async fn latest(&self, page: u32) -> anyhow::Result<MangaPageResult> {
         let offset = (page.saturating_sub(1)) * 24;
         let url = format!(
-            "{}/manga?limit=24&offset={}&includes[]=cover_art&contentRating[]=safe&contentRating[]=suggestive&order[latestUploadedChapter]=desc",
-            self.api_url, offset
+            "{}/manga?limit=24&offset={}&includes[]=cover_art&{}&order[latestUploadedChapter]=desc",
+            self.api_url,
+            offset,
+            content_rating_query()
         );
         self.fetch_list(&url).await
     }
@@ -277,10 +289,11 @@ impl Source for MangaDexSource {
     async fn search(&self, page: u32, query: &str) -> anyhow::Result<MangaPageResult> {
         let offset = (page.saturating_sub(1)) * 24;
         let url = format!(
-            "{}/manga?limit=24&offset={}&title={}&includes[]=cover_art&contentRating[]=safe&contentRating[]=suggestive",
+            "{}/manga?limit=24&offset={}&title={}&includes[]=cover_art&{}",
             self.api_url,
             offset,
-            urlencoding::encode(query.trim())
+            urlencoding::encode(query.trim()),
+            content_rating_query()
         );
         self.fetch_list(&url).await
     }

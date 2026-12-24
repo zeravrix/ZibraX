@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "2.3.1"
+version = "1.0.6"
 edition = "2021"
 authors = ["ZERAVRIX Team <contact@zeravrix.org>"]
 license = "GPL-3.0-or-later"

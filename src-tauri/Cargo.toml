@@ -1,6 +1,6 @@
 [package]
 name = "zibra-desktop"
-version = "2.3.1"
+version = "1.0.6"
 description = "ZibraX Native Manga & Manhwa Reader"
 authors = ["ZERAVRIX Team <contact@zeravrix.org>"]
 edition = "2021"
@@ -11,6 +11,10 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2.7.4" }
+
+[features]
+default = []
+sfw-only = ["zibra-core/sfw-only", "zibra-sources/sfw-only"]
 
 [dependencies]
 tauri = { version = "2.12.5", features = ["custom-protocol"] }

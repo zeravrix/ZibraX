@@ -34,7 +34,7 @@ pub const NSFW_SOURCE_HOSTS: &[&str] = &[
     "nhentai", "hitomi", "imhentai", "e-hentai", "exhentai", "simply-hentai", "asmhentai",
     "wnacg", "18comic", "jmcomic", "comic18", "multporn", "8muses", "luscious", "pururin",
     "tsumino", "allporncomic", "myreadingmanga", "toomics", "harimanga", "toonily",
-    "templetoons", "hiperdex", "manhwaden", "manytoon",
+    "templetoons", "hiperdex", "manhwaden", "manytoon", "arabtoons", "toon69",
 ];
 
 pub fn contains_whole_word(haystack_lower: &str, needle: &str) -> bool {
@@ -58,9 +58,11 @@ pub fn is_nsfw_source_text(id: &str, name: &str, base_url: &str) -> bool {
     let combined = format!("{} {} {}", id, name, base_url).to_lowercase();
     NSFW_EXPLICIT_WORDS
         .iter()
-        .chain(NSFW_TAG_WORDS.iter())
         .chain(NSFW_SOURCE_HOSTS.iter())
-        .any(|k| contains_whole_word(&combined, k))
+        .any(|k| combined.contains(k))
+        || NSFW_TAG_WORDS
+            .iter()
+            .any(|k| contains_whole_word(&combined, k))
 }
 
 impl Manga {

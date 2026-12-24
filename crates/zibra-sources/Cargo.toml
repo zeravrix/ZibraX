@@ -5,6 +5,10 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 
+[features]
+default = []
+sfw-only = ["zibra-core/sfw-only"]
+
 [dependencies]
 zibra-core = { path = "../zibra-core" }
 anyhow.workspace = true

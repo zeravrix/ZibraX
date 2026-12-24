@@ -427,9 +427,51 @@ fn test_old_settings_missing_field_preserves_values() {
 
     let loaded = AppSettingsStore::new(&dir).load();
     assert_eq!(loaded.language, zibra_core::AppLanguage::Arabic);
+    #[cfg(not(feature = "sfw-only"))]
     assert!(loaded.nsfw_enabled);
+    #[cfg(feature = "sfw-only")]
+    assert!(!loaded.nsfw_enabled);
     assert_eq!(loaded.ram_cache_budget_mb, 512);
     assert_eq!(loaded.theme, zibra_core::AppTheme::Light);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(feature = "sfw-only")]
+#[test]
+fn test_sfw_only_forces_false_and_strips_nsfw_pins() {
+    let dir = std::env::temp_dir().join(format!(
+        "zibra_core_sfw_only_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("zibra_settings.json"),
+        r#"{
+            "nsfw_enabled": true,
+            "pinned_source_ids": ["MANGADEX", "TOONILY", "ARABTOONS", "zibra:mihentai"]
+        }"#,
+    )
+    .unwrap();
+
+    let store = AppSettingsStore::new(&dir);
+    let loaded = store.load();
+    assert!(!loaded.nsfw_enabled);
+    assert!(loaded.pinned_source_ids.contains("MANGADEX"));
+    assert!(!loaded.pinned_source_ids.contains("TOONILY"));
+    assert!(!loaded.pinned_source_ids.contains("ARABTOONS"));
+    assert!(!loaded.pinned_source_ids.contains("zibra:mihentai"));
+
+    let mut attempt = loaded.clone();
+    attempt.nsfw_enabled = true;
+    attempt.pinned_source_ids.insert("TOONILY".to_string());
+    store.save(&attempt).unwrap();
+    let reloaded = store.load();
+    assert!(!reloaded.nsfw_enabled);
+    assert!(!reloaded.pinned_source_ids.contains("TOONILY"));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

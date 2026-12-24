@@ -192,6 +192,16 @@ impl AppSettings {
     pub fn cache_budget_bytes(&self) -> u64 {
         (self.max_cache_size_mb.max(64) as u64) * 1024 * 1024
     }
+
+    #[cfg(feature = "sfw-only")]
+    pub fn enforce_sfw_policy(&mut self) {
+        self.nsfw_enabled = false;
+        self.pinned_source_ids
+            .retain(|id| !crate::is_nsfw_source_text(id, id, ""));
+    }
+
+    #[cfg(not(feature = "sfw-only"))]
+    pub fn enforce_sfw_policy(&mut self) {}
 }
 
 pub struct AppSettingsStore {
@@ -219,11 +229,13 @@ impl AppSettingsStore {
                     if was_amoled && parsed.theme != AppTheme::Amoled {
                         parsed.theme = AppTheme::Amoled;
                     }
+                    parsed.enforce_sfw_policy();
                     return parsed;
                 }
             }
         }
-        let default = AppSettings::default();
+        let mut default = AppSettings::default();
+        default.enforce_sfw_policy();
         let _ = self.write_locked(&default);
         default
     }
@@ -246,7 +258,9 @@ impl AppSettingsStore {
 
     pub fn save(&self, settings: &AppSettings) -> anyhow::Result<()> {
         let _g = self.write_lock.lock();
-        self.write_locked(settings)
+        let mut sanitized = settings.clone();
+        sanitized.enforce_sfw_policy();
+        self.write_locked(&sanitized)
     }
 
     /// Atomically load, mutate, and persist settings under the store write lock.
@@ -257,6 +271,7 @@ impl AppSettingsStore {
         let _g = self.write_lock.lock();
         let mut settings = self.read_or_default_locked();
         mutate(&mut settings);
+        settings.enforce_sfw_policy();
         self.write_locked(&settings)?;
         Ok(settings)
     }
