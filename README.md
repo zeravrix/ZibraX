@@ -41,11 +41,11 @@ The application combines a modular **Rust** engine with **Tauri 2** and **Svelte
   <tr>
     <td width="50%" align="center">
       <strong>History</strong><br /><br />
-      <img src="docs/assets/screenshot-history.jpg" alt="ZibraX reading history and Continue Reading card" width="100%" />
+      <img src="docs/assets/screenshot-history.png" alt="ZibraX reading history and Continue Reading card" width="100%" />
     </td>
     <td width="50%" align="center">
       <strong>Favourites</strong><br /><br />
-      <img src="docs/assets/screenshot-favourites.jpg" alt="ZibraX favourites library grid" width="100%" />
+      <img src="docs/assets/screenshot-favourites.png" alt="ZibraX favourites library grid" width="100%" />
     </td>
   </tr>
   <tr>
@@ -55,13 +55,13 @@ The application combines a modular **Rust** engine with **Tauri 2** and **Svelte
     </td>
     <td width="50%" align="center">
       <strong>Source catalog</strong><br /><br />
-      <img src="docs/assets/screenshot-catalog.jpg" alt="Searchable multi-language source catalog" width="100%" />
+      <img src="docs/assets/screenshot-catalog.png" alt="Searchable multi-language source catalog" width="100%" />
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
       <strong>Browsing a source</strong><br /><br />
-      <img src="docs/assets/screenshot-source-browse.jpg" alt="Browsing popular and latest titles from a source" width="100%" />
+      <img src="docs/assets/screenshot-source-browse.png" alt="Browsing popular and latest titles from a source" width="100%" />
     </td>
     <td width="50%" align="center">
       <strong>Chapter updates feed</strong><br /><br />
@@ -71,11 +71,11 @@ The application combines a modular **Rust** engine with **Tauri 2** and **Svelte
   <tr>
     <td width="50%" align="center">
       <strong>Reading experience</strong><br /><br />
-      <img src="docs/assets/screenshot-reader.jpg" alt="ZibraX full-screen manga and webtoon reader" width="100%" />
+      <img src="docs/assets/screenshot-reader.png" alt="ZibraX full-screen manga and webtoon reader" width="100%" />
     </td>
     <td width="50%" align="center">
       <strong>Reader controls</strong><br /><br />
-      <img src="docs/assets/screenshot-reader-settings.jpg" alt="Reader modes, zoom, brightness, contrast and shortcuts" width="100%" />
+      <img src="docs/assets/screenshot-reader-settings.png" alt="Reader modes, zoom, brightness, contrast and shortcuts" width="100%" />
     </td>
   </tr>
   <tr>
