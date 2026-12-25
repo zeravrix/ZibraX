@@ -41,61 +41,61 @@ The application combines a modular **Rust** engine with **Tauri 2** and **Svelte
   <tr>
     <td width="50%" align="center">
       <strong>History</strong><br /><br />
-      <img src="docs/assets/screenshot-history.png" alt="ZibraX reading history and Continue Reading card" width="100%" />
+      <img src="docs/assets/screenshot-history.webp" alt="ZibraX reading history and Continue Reading card" width="100%" />
     </td>
     <td width="50%" align="center">
       <strong>Favourites</strong><br /><br />
-      <img src="docs/assets/screenshot-favourites.png" alt="ZibraX favourites library grid" width="100%" />
+      <img src="docs/assets/screenshot-favourites.webp" alt="ZibraX favourites library grid" width="100%" />
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
       <strong>Explore and pinned sources</strong><br /><br />
-      <img src="docs/assets/screenshot-explore.png" alt="Explore page with pinned sources" width="100%" />
+      <img src="docs/assets/screenshot-explore.webp" alt="Explore page with pinned sources" width="100%" />
     </td>
     <td width="50%" align="center">
       <strong>Source catalog</strong><br /><br />
-      <img src="docs/assets/screenshot-catalog.png" alt="Searchable multi-language source catalog" width="100%" />
+      <img src="docs/assets/screenshot-catalog.webp" alt="Searchable multi-language source catalog" width="100%" />
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
       <strong>Browsing a source</strong><br /><br />
-      <img src="docs/assets/screenshot-source-browse.png" alt="Browsing popular and latest titles from a source" width="100%" />
+      <img src="docs/assets/screenshot-source-browse.webp" alt="Browsing popular and latest titles from a source" width="100%" />
     </td>
     <td width="50%" align="center">
       <strong>Chapter updates feed</strong><br /><br />
-      <img src="docs/assets/screenshot-feed.png" alt="Latest chapter updates feed grouped by date" width="100%" />
+      <img src="docs/assets/screenshot-feed.webp" alt="Latest chapter updates feed grouped by date" width="100%" />
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
       <strong>Reading experience</strong><br /><br />
-      <img src="docs/assets/screenshot-reader.png" alt="ZibraX full-screen manga and webtoon reader" width="100%" />
+      <img src="docs/assets/screenshot-reader.webp" alt="ZibraX full-screen manga and webtoon reader" width="100%" />
     </td>
     <td width="50%" align="center">
       <strong>Reader controls</strong><br /><br />
-      <img src="docs/assets/screenshot-reader-settings.png" alt="Reader modes, zoom, brightness, contrast and shortcuts" width="100%" />
+      <img src="docs/assets/screenshot-reader-settings.webp" alt="Reader modes, zoom, brightness, contrast and shortcuts" width="100%" />
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
       <strong>Downloads</strong><br /><br />
-      <img src="docs/assets/screenshot-downloads.png" alt="Chapter downloads queue with progress tracking" width="100%" />
+      <img src="docs/assets/screenshot-downloads.webp" alt="Chapter downloads queue with progress tracking" width="100%" />
     </td>
     <td width="50%" align="center">
       <strong>Appearance and themes</strong><br /><br />
-      <img src="docs/assets/screenshot-settings-appearance.png" alt="Accent palettes, display themes and motion settings" width="100%" />
+      <img src="docs/assets/screenshot-settings-appearance.webp" alt="Accent palettes, display themes and motion settings" width="100%" />
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
       <strong>Performance and storage</strong><br /><br />
-      <img src="docs/assets/screenshot-settings-storage.png" alt="RAM cache, concurrency, disk cache budget and backup" width="100%" />
+      <img src="docs/assets/screenshot-settings-storage.webp" alt="RAM cache, concurrency, disk cache budget and backup" width="100%" />
     </td>
     <td width="50%" align="center">
       <strong>Content and sources</strong><br /><br />
-      <img src="docs/assets/screenshot-settings-sources.png" alt="Content filter, Komga/Kavita servers and custom source domains" width="100%" />
+      <img src="docs/assets/screenshot-settings-sources.webp" alt="Content filter, Komga/Kavita servers and custom source domains" width="100%" />
     </td>
   </tr>
 </table>
