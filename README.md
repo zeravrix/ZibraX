@@ -18,7 +18,7 @@
     <a href="https://github.com/zeravrix/ZibraX/releases">
       <img src="https://img.shields.io/github/v/release/zeravrix/ZibraX?label=Latest%20release" alt="Latest release" />
     </a>
-    <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-2877C7" alt="Windows and Linux" />
+    <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-2877C7" alt="Windows, Linux and macOS" />
     <img src="https://img.shields.io/badge/backend-Rust-dea584?logo=rust&logoColor=black" alt="Rust" />
     <img src="https://img.shields.io/badge/frontend-Tauri%20v2%20%2B%20Svelte%205-ff3e00?logo=svelte&logoColor=white" alt="Tauri v2 and Svelte 5" />
     <a href="LICENSE">
@@ -33,7 +33,7 @@
 
 **ZibraX** is the native Rust desktop edition of the **ZERAVRIX** reader family. It is designed for readers who want one place to discover titles, follow chapters, organize a library, and read online or offline.
 
-The application combines a modular **Rust** engine with **Tauri 2** and **Svelte 5**. It runs on **Windows and Linux**, bundles its frontend into the desktop application, and does not require a Java installation.
+The application combines a modular **Rust** engine with **Tauri 2** and **Svelte 5**. It runs on **Windows, Linux and macOS**, bundles its frontend into the desktop application, and does not require a Java installation.
 
 ## Screenshots
 
@@ -122,7 +122,7 @@ ZibraX is part of the wider **ZERAVRIX** project, with separate editions for des
 
 | Edition | Platform | Technology | Project |
 | --- | --- | --- | --- |
-| **ZibraX** — native desktop edition | Windows, Linux | Rust, Tauri 2, Svelte 5 | [This repository](https://github.com/zeravrix/ZibraX) |
+| **ZibraX** — native desktop edition | Windows, Linux, macOS | Rust, Tauri 2, Svelte 5 | [This repository](https://github.com/zeravrix/ZibraX) |
 | **ZERAVRIX Phone** — mobile edition | Android | Native Android | [ZERAVRIX-Phone](https://github.com/zeravrix/ZERAVRIX-Phone) |
 | **ZERAVRIX-PC** — classic desktop edition | Windows, Linux | Kotlin / JVM; Java 21 runtime | [ZERAVRIX-PC](https://github.com/zeravrix/ZERAVRIX-PC) |
 
@@ -134,8 +134,9 @@ Visit the [official ZERAVRIX website](https://zeravrix.dev/) for downloads and i
 
 Get the latest version from the **[official ZERAVRIX download page](https://zeravrix.dev/download/)** or the **[ZibraX GitHub Releases](https://github.com/zeravrix/ZibraX/releases)** page.
 
-- **Windows:** Download the available installer or portable release package and follow the included instructions.
-- **Linux:** Download the Linux release package, extract it, and launch the included ZibraX executable.
+- **Windows (x64):** Download `ZibraX-v1.0.6-PC-Setup.exe` (full setup wizard with shortcuts, uninstaller, and automatic WebView2 bootstrapper) or `ZibraX-v1.0.6-PC-Portable.exe` / `.zip` (no installation needed).
+- **Linux (x86_64):** Download `ZibraX-v1.0.6-Linux-x86_64.tar.gz` or `.zip`, extract it, and launch `zibra-desktop`.
+- **macOS (Apple Silicon & Intel):** Download `ZibraX-v1.0.6-macOS-arm64.dmg` (M1/M2/M3/M4) or `ZibraX-v1.0.6-macOS-x64.dmg` (Intel), open it, and drag **ZibraX** into **Applications**.
 
 ZibraX is the Rust desktop edition and does not need Java. For the Android or classic JVM editions, use the corresponding downloads on the official website.
 
