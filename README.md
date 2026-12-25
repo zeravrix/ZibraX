@@ -37,14 +37,17 @@ The application combines a modular **Rust** engine with **Tauri 2** and **Svelte
 
 ## Screenshots
 
-<div align="center">
-  <h3>Library and reading history</h3>
-  <img src="docs/assets/screenshot-library.png" alt="ZibraX library and reading history" width="96%" />
-</div>
-
-<br />
-
 <table>
+  <tr>
+    <td width="50%" align="center">
+      <strong>History</strong><br /><br />
+      <img src="docs/assets/screenshot-history.jpg" alt="ZibraX reading history and Continue Reading card" width="100%" />
+    </td>
+    <td width="50%" align="center">
+      <strong>Favourites</strong><br /><br />
+      <img src="docs/assets/screenshot-favourites.jpg" alt="ZibraX favourites library grid" width="100%" />
+    </td>
+  </tr>
   <tr>
     <td width="50%" align="center">
       <strong>Explore and pinned sources</strong><br /><br />
@@ -52,27 +55,47 @@ The application combines a modular **Rust** engine with **Tauri 2** and **Svelte
     </td>
     <td width="50%" align="center">
       <strong>Source catalog</strong><br /><br />
-      <img src="docs/assets/screenshot-catalog.png" alt="Searchable online source catalog" width="100%" />
+      <img src="docs/assets/screenshot-catalog.jpg" alt="Searchable multi-language source catalog" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <strong>Browsing a source</strong><br /><br />
+      <img src="docs/assets/screenshot-source-browse.jpg" alt="Browsing popular and latest titles from a source" width="100%" />
+    </td>
+    <td width="50%" align="center">
+      <strong>Chapter updates feed</strong><br /><br />
+      <img src="docs/assets/screenshot-feed.png" alt="Latest chapter updates feed grouped by date" width="100%" />
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
       <strong>Reading experience</strong><br /><br />
-      <img src="docs/assets/screenshot-reader.png" alt="ZibraX manga and webtoon reader" width="100%" />
+      <img src="docs/assets/screenshot-reader.jpg" alt="ZibraX full-screen manga and webtoon reader" width="100%" />
     </td>
     <td width="50%" align="center">
       <strong>Reader controls</strong><br /><br />
-      <img src="docs/assets/screenshot-reader-settings.png" alt="Reader modes and display settings" width="100%" />
+      <img src="docs/assets/screenshot-reader-settings.jpg" alt="Reader modes, zoom, brightness, contrast and shortcuts" width="100%" />
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <strong>Chapter updates feed</strong><br /><br />
-      <img src="docs/assets/screenshot-feed.png" alt="Latest chapter updates feed" width="100%" />
+      <strong>Downloads</strong><br /><br />
+      <img src="docs/assets/screenshot-downloads.png" alt="Chapter downloads queue with progress tracking" width="100%" />
     </td>
     <td width="50%" align="center">
-      <strong>Appearance and preferences</strong><br /><br />
-      <img src="docs/assets/screenshot-settings.png" alt="Application themes and settings" width="100%" />
+      <strong>Appearance and themes</strong><br /><br />
+      <img src="docs/assets/screenshot-settings-appearance.png" alt="Accent palettes, display themes and motion settings" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <strong>Performance and storage</strong><br /><br />
+      <img src="docs/assets/screenshot-settings-storage.png" alt="RAM cache, concurrency, disk cache budget and backup" width="100%" />
+    </td>
+    <td width="50%" align="center">
+      <strong>Content and sources</strong><br /><br />
+      <img src="docs/assets/screenshot-settings-sources.png" alt="Content filter, Komga/Kavita servers and custom source domains" width="100%" />
     </td>
   </tr>
 </table>
